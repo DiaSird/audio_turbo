@@ -2,12 +2,24 @@
 name = "audio_turbo"
 version = "0.1.0"
 edition = "2024"
+description = "Steam-style peer-to-peer voice chat and messaging over IP (VPN recommended), usable alongside meeting apps"
+readme = "README.md"
+
+[features]
+default = ["gui"]
+# The desktop application. Disable default features to use only the library.
+gui = ["dep:eframe"]
+
+[[bin]]
+name = "audio_turbo"
+path = "src/main.rs"
+required-features = ["gui"]
 
 [dependencies]
 anyhow = "1.0.105"
 cpal = "0.18.2"
 crossbeam-channel = "0.5.17"
-eframe = "0.38.0"
+eframe = { version = "0.38.0", optional = true }
 ringbuf = "0.6.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

@@ -1,9 +1,13 @@
-//! 受信音声のジッタバッファ。順序入替・重複・遅延パケットを吸収する。
+//! Jitter buffer for received voice frames.
+//!
+//! Absorbs reordering, duplication, late packets and loss.
 
 use std::collections::BTreeMap;
 
-const MAX_FRAMES: usize = 50; // 1 秒分
+/// Upper bound on buffered frames (one second).
+const MAX_FRAMES: usize = 50;
 
+/// Reorders frames by sequence number and paces playback.
 #[derive(Debug)]
 pub struct JitterBuffer {
     frames: BTreeMap<u32, Vec<i16>>,
@@ -13,27 +17,35 @@ pub struct JitterBuffer {
 }
 
 impl JitterBuffer {
-    /// `prefill`: 再生開始前に溜めるフレーム数
+    /// `prefill` is the number of frames to buffer before playback starts.
     pub fn new(prefill: usize) -> Self {
-        Self { frames: BTreeMap::new(), next_seq: None, prefill: prefill.max(1), playing: false }
+        Self {
+            frames: BTreeMap::new(),
+            next_seq: None,
+            prefill: prefill.max(1),
+            playing: false,
+        }
     }
 
+    /// Changes the prefill (takes effect at the next (re)buffering).
     pub fn set_prefill(&mut self, prefill: usize) {
         self.prefill = prefill.max(1);
     }
 
+    /// Drops all frames and forgets the stream position.
     pub fn reset(&mut self) {
         self.frames.clear();
         self.next_seq = None;
         self.playing = false;
     }
 
+    /// Inserts a received frame.
     pub fn push(&mut self, seq: u32, samples: Vec<i16>) {
-        // 再生済み位置より古いものは破棄
+        // Older than the playback position: too late.
         if self.next_seq.is_some_and(|n| seq < n) {
             return;
         }
-        // 送信側が再起動した（seq が大きく戻った）場合に備え、極端に先のものはリセット
+        // Far ahead of the playback position (e.g. the sender restarted): resync.
         if let Some(n) = self.next_seq
             && seq > n + 10 * MAX_FRAMES as u32
         {
@@ -48,7 +60,7 @@ impl JitterBuffer {
         }
     }
 
-    /// 次の 20ms フレーム。None = 無音を出す（欠落 or 充填中）。
+    /// Next 20 ms frame. `None` means "play silence" (lost frame or buffering).
     pub fn pop(&mut self) -> Option<Vec<i16>> {
         if !self.playing {
             if self.frames.len() < self.prefill {
@@ -66,19 +78,21 @@ impl JitterBuffer {
             return Some(f);
         }
         if self.frames.is_empty() {
-            // アンダーラン: 再度事前充填してから再生
+            // Underrun: buffer again before resuming.
             self.playing = false;
         } else {
-            // 欠落フレームを飛ばす
+            // Skip the lost frame.
             self.next_seq = Some(next + 1);
         }
         None
     }
 
+    /// Number of buffered frames.
     pub fn len(&self) -> usize {
         self.frames.len()
     }
 
+    /// Whether no frame is buffered.
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
@@ -97,12 +111,12 @@ mod tests {
         let mut j = JitterBuffer::new(3);
         j.push(1, f(1));
         j.push(0, f(0));
-        assert_eq!(j.pop(), None); // 充填中
+        assert_eq!(j.pop(), None); // buffering
         j.push(2, f(2));
-        j.push(2, f(99)); // 重複は上書きのみ
+        j.push(2, f(99)); // duplicate only overwrites
         assert_eq!(j.pop().unwrap()[0], 0);
         assert_eq!(j.pop().unwrap()[0], 1);
-        j.push(0, f(0)); // 遅延パケットは破棄
+        j.push(0, f(0)); // late packet is dropped
         assert_eq!(j.pop().unwrap()[0], 99);
         assert!(j.is_empty());
     }
@@ -113,11 +127,11 @@ mod tests {
         j.push(0, f(0));
         j.push(2, f(2));
         assert_eq!(j.pop().unwrap()[0], 0);
-        assert_eq!(j.pop(), None); // seq 1 欠落
+        assert_eq!(j.pop(), None); // seq 1 lost
         assert_eq!(j.pop().unwrap()[0], 2);
-        assert_eq!(j.pop(), None); // アンダーラン
+        assert_eq!(j.pop(), None); // underrun
         j.push(3, f(3));
-        assert_eq!(j.pop(), None); // 再充填中
+        assert_eq!(j.pop(), None); // rebuffering
         j.push(4, f(4));
         assert_eq!(j.pop().unwrap()[0], 3);
     }

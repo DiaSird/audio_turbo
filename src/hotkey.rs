@@ -1,31 +1,37 @@
-//! グローバルホットキー（ウィンドウ非アクティブでも動作）。
-//! GetAsyncKeyState を 10ms 周期でポーリングする。
+//! Global hotkey that works while the window is not focused.
+//!
+//! `GetAsyncKeyState` is polled every 10 ms on a dedicated thread. Polling
+//! (instead of a low-level keyboard hook) never swallows keys, so the same key
+//! keeps working in games and meeting apps.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-/// 0 = 未割当
+/// Hotkey state shared with the audio thread and the UI.
+///
+/// A key code of 0 means "unassigned".
 #[derive(Default)]
 pub struct HotkeyState {
-    /// 監視対象キー（VK コード）
+    /// Watched virtual-key code.
     pub watch_key: AtomicU32,
-    /// 監視キーが押下中か
+    /// Whether the watched key is held down.
     pub down: AtomicBool,
-    /// 押下エッジ回数（ミュート切替用カウンタ）
+    /// Number of press edges (used to toggle mute).
     pub press_count: AtomicU32,
-    /// キー割当待ち中
+    /// Waiting for the user to press a key to bind.
     pub capturing: AtomicBool,
-    /// 割当結果（u32::MAX = キャンセル）
+    /// Captured key ([`CAPTURE_CANCELLED`] when Esc was pressed).
     pub captured: AtomicU32,
 }
 
+/// Value of [`HotkeyState::captured`] when key capture was cancelled.
 pub const CAPTURE_CANCELLED: u32 = u32::MAX;
 
 #[cfg(windows)]
 fn is_down(vk: u32) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-    // SAFETY: 引数は整数のみ。副作用なし。
+    // SAFETY: takes a plain integer and has no side effects.
     (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
 }
 
@@ -34,6 +40,7 @@ fn is_down(_vk: u32) -> bool {
     false
 }
 
+/// Spawns the polling thread; it exits when `stop` becomes true.
 pub fn spawn(state: Arc<HotkeyState>, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("hotkey".into())
@@ -42,8 +49,10 @@ pub fn spawn(state: Arc<HotkeyState>, stop: Arc<AtomicBool>) -> std::thread::Joi
             let mut capture_armed = false;
             while !stop.load(Ordering::Relaxed) {
                 if state.capturing.load(Ordering::Relaxed) {
-                    // 割当ボタンをクリックした左ボタンを拾わないよう、全キー離されるまで待つ
-                    let pressed = (0x03..0xFF).find(|&vk| is_down(vk) && !matches!(vk, 0x10 | 0x11 | 0x12));
+                    // Wait until every key is released, so the mouse click on the
+                    // "bind" button itself is not captured.
+                    let pressed =
+                        (0x03..0xFF).find(|&vk| is_down(vk) && !matches!(vk, 0x10..=0x12));
                     if !capture_armed {
                         capture_armed = pressed.is_none() && !is_down(0x01);
                     } else if let Some(vk) = pressed {
@@ -51,7 +60,7 @@ pub fn spawn(state: Arc<HotkeyState>, stop: Arc<AtomicBool>) -> std::thread::Joi
                         state.captured.store(v, Ordering::Relaxed);
                         state.capturing.store(false, Ordering::Relaxed);
                         capture_armed = false;
-                        was_down = true; // 割当直後の押下をトグル扱いしない
+                        was_down = true; // do not treat the binding press as a toggle
                     }
                 } else {
                     let vk = state.watch_key.load(Ordering::Relaxed);
@@ -68,28 +77,28 @@ pub fn spawn(state: Arc<HotkeyState>, stop: Arc<AtomicBool>) -> std::thread::Joi
         .expect("spawn hotkey thread")
 }
 
-/// VK コードの表示名。
+/// Display name of a virtual-key code.
 pub fn key_name(vk: u32) -> String {
     match vk {
-        0x04 => "マウス中".into(),
-        0x05 => "マウス4".into(),
-        0x06 => "マウス5".into(),
+        0x04 => "Mouse 3".into(),
+        0x05 => "Mouse 4".into(),
+        0x06 => "Mouse 5".into(),
         0x08 => "Backspace".into(),
         0x09 => "Tab".into(),
         0x0D => "Enter".into(),
         0x13 => "Pause".into(),
         0x14 => "CapsLock".into(),
-        0x1C => "変換".into(),
-        0x1D => "無変換".into(),
+        0x1C => "Convert".into(),
+        0x1D => "NonConvert".into(),
         0x20 => "Space".into(),
         0x21 => "PageUp".into(),
         0x22 => "PageDown".into(),
         0x23 => "End".into(),
         0x24 => "Home".into(),
-        0x25 => "←".into(),
-        0x26 => "↑".into(),
-        0x27 => "→".into(),
-        0x28 => "↓".into(),
+        0x25 => "Left".into(),
+        0x26 => "Up".into(),
+        0x27 => "Right".into(),
+        0x28 => "Down".into(),
         0x2D => "Insert".into(),
         0x2E => "Delete".into(),
         0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).to_string(),
@@ -97,14 +106,14 @@ pub fn key_name(vk: u32) -> String {
         0x70..=0x87 => format!("F{}", vk - 0x6F),
         0x90 => "NumLock".into(),
         0x91 => "ScrollLock".into(),
-        0xA0 => "左Shift".into(),
-        0xA1 => "右Shift".into(),
-        0xA2 => "左Ctrl".into(),
-        0xA3 => "右Ctrl".into(),
-        0xA4 => "左Alt".into(),
-        0xA5 => "右Alt".into(),
+        0xA0 => "LShift".into(),
+        0xA1 => "RShift".into(),
+        0xA2 => "LCtrl".into(),
+        0xA3 => "RCtrl".into(),
+        0xA4 => "LAlt".into(),
+        0xA5 => "RAlt".into(),
         0xC0 => "@".into(),
-        0xF3 | 0xF4 => "半角/全角".into(),
+        0xF3 | 0xF4 => "Hankaku/Zenkaku".into(),
         _ => format!("VK 0x{vk:02X}"),
     }
 }

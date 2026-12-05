@@ -1,18 +1,21 @@
-//! オーディオスレッド。
+//! Audio thread: capture, playback, device detection and mixing.
 //!
-//! - WASAPI 共有モード（cpal 既定）で開くので、Zoom / Teams など他アプリと同じ
-//!   マイク・スピーカーを同時使用できる。
-//! - `cpal::Stream` は `!Send` のため、ストリームは専用スレッドが所有し、
-//!   コマンドチャネル経由で操作する。
-//! - cpal コールバック内ではロック・アロケーションを行わず、SPSC リングバッファと
-//!   アトミックのみ使う。
-//! - デバイス一覧と既定デバイスを定期ポーリングし、抜き差し・既定変更時に自動再構築する。
+//! * Streams are opened in WASAPI shared mode (the `cpal` default), so other
+//!   applications such as Zoom or Teams can use the same microphone and
+//!   speakers concurrently.
+//! * `cpal::Stream` is `!Send`, so all streams are owned by one dedicated
+//!   thread that is controlled through a command channel ([`AudioCmd`]).
+//! * The `cpal` callbacks never lock or allocate; they only touch lock-free
+//!   SPSC ring buffers and atomics.
+//! * The device list and the Windows default devices are polled periodically.
+//!   Streams are rebuilt automatically when a device is unplugged or the
+//!   default device changes.
 
 use crate::dsp::{self, Beep, FRAME_SAMPLES, Gate, Resampler, WIRE_RATE};
 use crate::jitter::JitterBuffer;
 use crate::settings::TransmitMode;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use cpal::{FromSample, SampleFormat, SizedSample};
 use crossbeam_channel::{Receiver, Sender};
 use ringbuf::HeapRb;
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
@@ -21,93 +24,132 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// f32 を格納するアトミック。
+/// How often the device list is refreshed.
+const DEVICE_POLL: Duration = Duration::from_millis(1500);
+/// Minimum delay between attempts to reopen a failed stream.
+const REOPEN_RETRY: Duration = Duration::from_millis(500);
+
+/// An `f32` stored in an [`AtomicU32`] (relaxed ordering).
 #[derive(Default)]
 pub struct AtomicF32(AtomicU32);
 
 impl AtomicF32 {
+    /// Creates a new atomic holding `v`.
     pub fn new(v: f32) -> Self {
         Self(AtomicU32::new(v.to_bits()))
     }
+
+    /// Loads the current value.
     pub fn load(&self) -> f32 {
         f32::from_bits(self.0.load(Ordering::Relaxed))
     }
+
+    /// Stores a new value.
     pub fn store(&self, v: f32) {
         self.0.store(v.to_bits(), Ordering::Relaxed)
     }
 }
 
-/// デバイスの種類（自動認識結果の表示用）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Form factor of an audio endpoint, as reported by Windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DeviceKind {
+    /// Built-in or external speakers.
     Speaker,
+    /// Headphones without a microphone.
     Headphones,
+    /// Headset (headphones with a microphone), earpiece or handset.
     Headset,
+    /// Stand-alone microphone.
     Microphone,
+    /// Anything else (digital output, line in/out, unknown, ...).
     Other,
 }
 
 impl DeviceKind {
-    pub fn label(self) -> &'static str {
+    /// Stable identifier, suitable as a translation key suffix.
+    pub fn key(self) -> &'static str {
         match self {
-            DeviceKind::Speaker => "スピーカー",
-            DeviceKind::Headphones => "ヘッドホン",
-            DeviceKind::Headset => "ヘッドセット",
-            DeviceKind::Microphone => "マイク",
-            DeviceKind::Other => "その他",
+            DeviceKind::Speaker => "speaker",
+            DeviceKind::Headphones => "headphones",
+            DeviceKind::Headset => "headset",
+            DeviceKind::Microphone => "microphone",
+            DeviceKind::Other => "other",
         }
     }
 }
 
+/// One detected audio endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceInfo {
-    /// cpal の DeviceId 文字列（設定に保存する）
+    /// `cpal` device id string. Store this in [`Settings`](crate::Settings) to
+    /// select the device.
     pub id: String,
+    /// Human readable name, e.g. "Headset (Jabra Evolve2 65)".
     pub name: String,
+    /// Detected form factor.
     pub kind: DeviceKind,
+    /// Whether this is the current Windows default device.
     pub is_default: bool,
 }
 
+/// Snapshot of the detected devices and the currently opened streams.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceList {
+    /// Capture devices.
     pub inputs: Vec<DeviceInfo>,
+    /// Render devices.
     pub outputs: Vec<DeviceInfo>,
-    /// 実際に開いているデバイス名
+    /// Name of the capture device that is actually open.
     pub active_input: Option<String>,
+    /// Name of the render device that is actually open.
     pub active_output: Option<String>,
+    /// Last error while opening a stream, if any.
     pub last_error: Option<String>,
 }
 
-/// UI・ネットワークと共有する状態。すべてリアルタイムに反映される。
+/// State shared between the audio thread, the network threads and the UI.
+///
+/// Every field is read by the audio thread on each processing tick, so changes
+/// take effect in real time.
 pub struct Shared {
+    /// Linear microphone gain (1.0 = unity).
     pub input_gain: AtomicF32,
+    /// Linear playback gain (1.0 = unity).
     pub output_gain: AtomicF32,
-    /// 入力レベル（ゲイン適用後, dBFS）
+    /// Microphone level after gain, in dBFS.
     pub mic_level_db: AtomicF32,
-    /// 受信音声レベル（dBFS）
+    /// Level of the received voice, in dBFS.
     pub remote_level_db: AtomicF32,
-    /// しきい値 dBFS。NaN = Off
+    /// Gate threshold in dBFS. `NaN` disables the gate.
     pub threshold_db: AtomicF32,
+    /// Gate hold time in milliseconds.
     pub gate_hold_ms: AtomicU32,
+    /// Jitter buffer prefill in milliseconds.
     pub jitter_ms: AtomicU32,
-    /// TransmitMode を u32 で保持
+    /// [`TransmitMode`] encoded as `u32`.
     pub mode: AtomicU32,
+    /// Play a short beep when the microphone is toggled.
     pub beep_on_toggle: AtomicBool,
-    /// オープンマイク時のミュート状態
+    /// Mute state used in open-mic mode.
     pub muted: AtomicBool,
+    /// Microphone test (local loopback) is running.
     pub mic_test: AtomicBool,
+    /// A call is active and voice frames should be sent and played.
     pub in_call: AtomicBool,
-    /// 現在送信中（UI のインジケータ用）
+    /// Voice is currently being transmitted (for UI indicators).
     pub transmitting: AtomicBool,
-    /// 送信フレーム数（統計）
+    /// Number of voice frames sent (statistics).
     pub frames_sent: AtomicU64,
+    /// Detected devices.
     pub devices: Mutex<DeviceList>,
+    /// Global hotkey state.
     pub hotkey: Arc<crate::hotkey::HotkeyState>,
-    /// 受信音声（ネットワークスレッドが push、オーディオスレッドが pop）
+    /// Received voice; filled by the network thread, drained by the audio thread.
     pub jitter: Mutex<JitterBuffer>,
 }
 
 impl Shared {
+    /// Creates the shared state with default values.
     pub fn new(hotkey: Arc<crate::hotkey::HotkeyState>) -> Self {
         Self {
             input_gain: AtomicF32::new(1.0),
@@ -130,6 +172,7 @@ impl Shared {
         }
     }
 
+    /// Current voice transmission mode.
     pub fn transmit_mode(&self) -> TransmitMode {
         match self.mode.load(Ordering::Relaxed) {
             1 => TransmitMode::PushToTalk,
@@ -138,6 +181,7 @@ impl Shared {
         }
     }
 
+    /// Sets the voice transmission mode.
     pub fn set_transmit_mode(&self, m: TransmitMode) {
         let v = match m {
             TransmitMode::OpenMic => 0,
@@ -148,17 +192,30 @@ impl Shared {
     }
 }
 
+/// Commands accepted by the audio thread.
 pub enum AudioCmd {
-    /// None = 既定デバイス
+    /// Switch the capture device. `None` follows the Windows default.
     SetInputDevice(Option<String>),
+    /// Switch the render device. `None` follows the Windows default.
     SetOutputDevice(Option<String>),
+    /// Close all streams and exit the thread.
     Shutdown,
 }
 
-/// 送信フレームの受け口（ネットワーク層が実装）。
+/// Sink for outgoing 20 ms voice frames (implemented by the network layer).
 pub type VoiceTx = Sender<Vec<i16>>;
 
-pub fn spawn(shared: Arc<Shared>, cmd_rx: Receiver<AudioCmd>, voice_tx: VoiceTx, input: Option<String>, output: Option<String>) -> std::thread::JoinHandle<()> {
+/// Spawns the audio thread.
+///
+/// `input` / `output` are the initially selected device ids (`None` = Windows
+/// default).
+pub fn spawn(
+    shared: Arc<Shared>,
+    cmd_rx: Receiver<AudioCmd>,
+    voice_tx: VoiceTx,
+    input: Option<String>,
+    output: Option<String>,
+) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("audio".into())
         .spawn(move || AudioThread::new(shared, voice_tx, input, output).run(cmd_rx))
@@ -187,14 +244,14 @@ struct AudioThread {
     want_output: Option<String>,
     input: Option<InputSide>,
     output: Option<OutputSide>,
-    /// ストリームのエラーコールバックが立てる再構築要求
+    /// Set by stream error callbacks to request a rebuild.
     broken: Arc<AtomicBool>,
     host: cpal::Host,
-    // 送信側
+    // Capture side.
     cap_buf: Vec<f32>,
     cap_16k: Vec<f32>,
     gate: Gate,
-    // 受信・再生側
+    // Playback side.
     loopback: VecDeque<f32>,
     beep: Beep,
     last_key_ok: bool,
@@ -202,7 +259,12 @@ struct AudioThread {
 }
 
 impl AudioThread {
-    fn new(shared: Arc<Shared>, voice_tx: VoiceTx, want_input: Option<String>, want_output: Option<String>) -> Self {
+    fn new(
+        shared: Arc<Shared>,
+        voice_tx: VoiceTx,
+        want_input: Option<String>,
+        want_output: Option<String>,
+    ) -> Self {
         Self {
             shared,
             voice_tx,
@@ -223,7 +285,7 @@ impl AudioThread {
     }
 
     fn run(mut self, cmd_rx: Receiver<AudioCmd>) {
-        let mut last_poll = Instant::now() - Duration::from_secs(10);
+        let mut last_poll = Instant::now() - DEVICE_POLL;
         let mut last_retry = Instant::now();
         loop {
             while let Ok(cmd) = cmd_rx.try_recv() {
@@ -239,7 +301,7 @@ impl AudioThread {
                     AudioCmd::Shutdown => return,
                 }
             }
-            if last_poll.elapsed() >= Duration::from_millis(1500) {
+            if last_poll.elapsed() >= DEVICE_POLL {
                 last_poll = Instant::now();
                 self.poll_devices();
             }
@@ -247,7 +309,9 @@ impl AudioThread {
                 self.input = None;
                 self.output = None;
             }
-            if (self.input.is_none() || self.output.is_none()) && last_retry.elapsed() >= Duration::from_millis(500) {
+            if (self.input.is_none() || self.output.is_none())
+                && last_retry.elapsed() >= REOPEN_RETRY
+            {
                 last_retry = Instant::now();
                 self.ensure_streams();
             }
@@ -256,33 +320,65 @@ impl AudioThread {
         }
     }
 
-    /// デバイス一覧更新。既定デバイス追従中で既定が変わったら再構築。
+    /// Refreshes the device list and drops streams whose device disappeared or
+    /// whose default changed while following the default.
     fn poll_devices(&mut self) {
-        let default_in = self.host.default_input_device().and_then(|d| d.id().ok()).map(|i| i.to_string());
-        let default_out = self.host.default_output_device().and_then(|d| d.id().ok()).map(|i| i.to_string());
-        let collect = |devs: Option<Vec<cpal::Device>>, default: &Option<String>, is_input: bool| -> Vec<DeviceInfo> {
+        let default_in = self
+            .host
+            .default_input_device()
+            .and_then(|d| d.id().ok())
+            .map(|i| i.to_string());
+        let default_out = self
+            .host
+            .default_output_device()
+            .and_then(|d| d.id().ok())
+            .map(|i| i.to_string());
+        let collect = |devs: Option<Vec<cpal::Device>>,
+                       default: &Option<String>,
+                       is_input: bool|
+         -> Vec<DeviceInfo> {
             devs.unwrap_or_default()
                 .into_iter()
                 .filter_map(|d| {
                     let id = d.id().ok()?.to_string();
                     let desc = d.description().ok();
-                    let name = desc.as_ref().map(|x| x.name().to_string()).unwrap_or_else(|| d.to_string());
+                    let name = desc
+                        .as_ref()
+                        .map(|x| x.name().to_string())
+                        .unwrap_or_else(|| d.to_string());
                     let kind = match desc.map(|x| x.device_type()) {
                         Some(cpal::DeviceType::Speaker) => DeviceKind::Speaker,
                         Some(cpal::DeviceType::Headphones) => DeviceKind::Headphones,
-                        Some(cpal::DeviceType::Headset | cpal::DeviceType::Earpiece | cpal::DeviceType::Handset) => DeviceKind::Headset,
+                        Some(
+                            cpal::DeviceType::Headset
+                            | cpal::DeviceType::Earpiece
+                            | cpal::DeviceType::Handset,
+                        ) => DeviceKind::Headset,
                         Some(cpal::DeviceType::Microphone) => DeviceKind::Microphone,
                         _ if is_input => DeviceKind::Microphone,
                         _ => DeviceKind::Other,
                     };
-                    Some(DeviceInfo { is_default: default.as_ref() == Some(&id), id, name, kind })
+                    Some(DeviceInfo {
+                        is_default: default.as_ref() == Some(&id),
+                        id,
+                        name,
+                        kind,
+                    })
                 })
                 .collect()
         };
-        let inputs = collect(self.host.input_devices().ok().map(|i| i.collect()), &default_in, true);
-        let outputs = collect(self.host.output_devices().ok().map(|i| i.collect()), &default_out, false);
+        let inputs = collect(
+            self.host.input_devices().ok().map(|i| i.collect()),
+            &default_in,
+            true,
+        );
+        let outputs = collect(
+            self.host.output_devices().ok().map(|i| i.collect()),
+            &default_out,
+            false,
+        );
 
-        // 既定追従中: 既定デバイスが変わったら開き直す
+        // Following the default device: reopen when the default changed.
         if let Some(inp) = &self.input
             && self.want_input.is_none()
             && inp.device_id != default_in
@@ -295,7 +391,7 @@ impl AudioThread {
         {
             self.output = None;
         }
-        // 指定デバイスが抜かれた → 一覧から消えたら開き直し（既定にフォールバック）
+        // Explicitly selected device was unplugged: reopen (falls back to default).
         if let Some(id) = &self.want_input
             && !inputs.iter().any(|d| &d.id == id)
         {
@@ -319,7 +415,11 @@ impl AudioThread {
         {
             return Some(d);
         }
-        if input { self.host.default_input_device() } else { self.host.default_output_device() }
+        if input {
+            self.host.default_input_device()
+        } else {
+            self.host.default_output_device()
+        }
     }
 
     fn ensure_streams(&mut self) {
@@ -327,23 +427,28 @@ impl AudioThread {
         if self.input.is_none() {
             match self.open_input() {
                 Ok(i) => self.input = Some(i),
-                Err(e) => err = Some(format!("入力デバイス: {e}")),
+                Err(e) => {
+                    self.shared.devices.lock().unwrap().active_input = None;
+                    err = Some(format!("input device: {e}"));
+                }
             }
         }
         if self.output.is_none() {
             match self.open_output() {
                 Ok(o) => self.output = Some(o),
-                Err(e) => err = Some(format!("出力デバイス: {e}")),
+                Err(e) => {
+                    self.shared.devices.lock().unwrap().active_output = None;
+                    err = Some(format!("output device: {e}"));
+                }
             }
         }
-        let mut list = self.shared.devices.lock().unwrap();
-        list.last_error = err;
+        self.shared.devices.lock().unwrap().last_error = err;
     }
 
     fn error_callback(&self) -> impl FnMut(cpal::Error) + Send + 'static {
         let broken = self.broken.clone();
         move |e: cpal::Error| {
-            // DeviceChanged は cpal が自動で付け替え済み
+            // `DeviceChanged` is already handled by cpal re-routing the stream.
             if e.kind() != cpal::ErrorKind::DeviceChanged {
                 broken.store(true, Ordering::Relaxed);
             }
@@ -351,11 +456,13 @@ impl AudioThread {
     }
 
     fn open_input(&mut self) -> anyhow::Result<InputSide> {
-        let dev = self.find_device(&self.want_input, true).ok_or_else(|| anyhow::anyhow!("見つかりません"))?;
+        let dev = self
+            .find_device(&self.want_input, true)
+            .ok_or_else(|| anyhow::anyhow!("not found"))?;
         let cfg = dev.default_input_config()?;
         let rate = cfg.sample_rate();
         let channels = cfg.channels() as usize;
-        let (prod, cons) = HeapRb::<f32>::new(rate as usize).split(); // 1 秒分
+        let (prod, cons) = HeapRb::<f32>::new(rate as usize).split(); // one second
         let stream_cfg = cfg.config();
         let errf = self.error_callback();
         let stream = match cfg.sample_format() {
@@ -364,10 +471,13 @@ impl AudioThread {
             SampleFormat::I32 => build_input::<i32>(&dev, stream_cfg, channels, prod, errf)?,
             SampleFormat::U16 => build_input::<u16>(&dev, stream_cfg, channels, prod, errf)?,
             SampleFormat::U8 => build_input::<u8>(&dev, stream_cfg, channels, prod, errf)?,
-            f => anyhow::bail!("未対応のサンプル形式 {f:?}"),
+            f => anyhow::bail!("unsupported sample format {f:?}"),
         };
         stream.play()?;
-        let name = dev.description().map(|d| d.name().to_string()).unwrap_or_else(|_| dev.to_string());
+        let name = dev
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_else(|_| dev.to_string());
         self.shared.devices.lock().unwrap().active_input = Some(name);
         Ok(InputSide {
             _stream: stream,
@@ -378,24 +488,29 @@ impl AudioThread {
     }
 
     fn open_output(&mut self) -> anyhow::Result<OutputSide> {
-        let dev = self.find_device(&self.want_output, false).ok_or_else(|| anyhow::anyhow!("見つかりません"))?;
+        let dev = self
+            .find_device(&self.want_output, false)
+            .ok_or_else(|| anyhow::anyhow!("not found"))?;
         let cfg = dev.default_output_config()?;
         let rate = cfg.sample_rate();
         let channels = cfg.channels() as usize;
         let (prod, cons) = HeapRb::<f32>::new(rate as usize).split();
         let stream_cfg = cfg.config();
         let errf = self.error_callback();
-        let gain = self.shared.clone();
+        let sh = self.shared.clone();
         let stream = match cfg.sample_format() {
-            SampleFormat::F32 => build_output::<f32>(&dev, stream_cfg, channels, cons, gain, errf)?,
-            SampleFormat::I16 => build_output::<i16>(&dev, stream_cfg, channels, cons, gain, errf)?,
-            SampleFormat::I32 => build_output::<i32>(&dev, stream_cfg, channels, cons, gain, errf)?,
-            SampleFormat::U16 => build_output::<u16>(&dev, stream_cfg, channels, cons, gain, errf)?,
-            SampleFormat::U8 => build_output::<u8>(&dev, stream_cfg, channels, cons, gain, errf)?,
-            f => anyhow::bail!("未対応のサンプル形式 {f:?}"),
+            SampleFormat::F32 => build_output::<f32>(&dev, stream_cfg, channels, cons, sh, errf)?,
+            SampleFormat::I16 => build_output::<i16>(&dev, stream_cfg, channels, cons, sh, errf)?,
+            SampleFormat::I32 => build_output::<i32>(&dev, stream_cfg, channels, cons, sh, errf)?,
+            SampleFormat::U16 => build_output::<u16>(&dev, stream_cfg, channels, cons, sh, errf)?,
+            SampleFormat::U8 => build_output::<u8>(&dev, stream_cfg, channels, cons, sh, errf)?,
+            f => anyhow::bail!("unsupported sample format {f:?}"),
         };
         stream.play()?;
-        let name = dev.description().map(|d| d.name().to_string()).unwrap_or_else(|_| dev.to_string());
+        let name = dev
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_else(|_| dev.to_string());
         self.shared.devices.lock().unwrap().active_output = Some(name);
         Ok(OutputSide {
             _stream: stream,
@@ -406,7 +521,7 @@ impl AudioThread {
         })
     }
 
-    /// 送信可否（ホットキー・ミュート状態）。
+    /// Whether the hotkey / mute state currently allows transmitting.
     fn key_ok(&self) -> bool {
         let hk = &self.shared.hotkey;
         match self.shared.transmit_mode() {
@@ -421,7 +536,7 @@ impl AudioThread {
         let in_call = sh.in_call.load(Ordering::Relaxed);
         let mic_test = sh.mic_test.load(Ordering::Relaxed);
 
-        // ---- キー状態変化でビープ ----
+        // ---- Beep on transmit state change ----
         let key_ok = self.key_ok();
         if key_ok != self.last_key_ok {
             self.last_key_ok = key_ok;
@@ -430,7 +545,7 @@ impl AudioThread {
             }
         }
 
-        // ---- 入力: デバイスレート → 16kHz、20ms フレーム化 ----
+        // ---- Capture: device rate -> 16 kHz, split into 20 ms frames ----
         if let Some(inp) = &mut self.input {
             loop {
                 let n = inp.cons.pop_slice(&mut self.cap_buf);
@@ -455,19 +570,24 @@ impl AudioThread {
             sh.mic_level_db.store(level);
             let gate_open = self.gate.update(level, threshold, hold, 20);
             let tx = key_ok && gate_open;
-            sh.transmitting.store(tx && (in_call || mic_test), Ordering::Relaxed);
+            sh.transmitting
+                .store(tx && (in_call || mic_test), Ordering::Relaxed);
             if tx && in_call {
-                let pcm: Vec<i16> = frame.iter().map(|&s| (s * i16::MAX as f32) as i16).collect();
+                let pcm: Vec<i16> = frame
+                    .iter()
+                    .map(|&s| (s * i16::MAX as f32) as i16)
+                    .collect();
                 if self.voice_tx.try_send(pcm).is_ok() {
                     sh.frames_sent.fetch_add(1, Ordering::Relaxed);
                 }
             }
             if mic_test {
-                // マイクテスト: 自分の声をそのまま返す（ゲート適用後）
+                // Mic test: play back our own (gated) voice.
                 if tx {
                     self.loopback.extend(frame.iter().copied());
                 } else {
-                    self.loopback.extend(std::iter::repeat_n(0.0, FRAME_SAMPLES));
+                    self.loopback
+                        .extend(std::iter::repeat_n(0.0, FRAME_SAMPLES));
                 }
             }
         }
@@ -483,13 +603,13 @@ impl AudioThread {
             sh.mic_level_db.store(-100.0);
         }
 
-        // ---- 出力: 再生バッファを目標量まで 20ms 単位で補充 ----
+        // ---- Playback: top up the device buffer in 20 ms steps ----
         let Some(out) = &mut self.output else {
-            // 出力デバイスが無い間も受信バッファは溜めない
+            // No output device: do not let received audio pile up.
             sh.jitter.lock().unwrap().reset();
             return;
         };
-        let target = (out.rate as usize) * 60 / 1000; // 60ms
+        let target = (out.rate as usize) * 60 / 1000; // 60 ms
         let prefill = (sh.jitter_ms.load(Ordering::Relaxed) / 20).max(1) as usize;
         while out.prod.occupied_len() < target {
             let mut mix = [0.0f32; FRAME_SAMPLES];
@@ -535,7 +655,7 @@ where
     let stream = dev.build_input_stream::<T, _, _>(
         cfg,
         move |data: &[T], _| {
-            // ダウンミックスしてモノラル化。溢れた分は捨てる（ブロックしない）
+            // Downmix to mono. Overflow is dropped instead of blocking.
             for frame in data.chunks_exact(channels) {
                 let s: f32 = frame.iter().map(|x| x.to_sample::<f32>()).sum::<f32>() * inv;
                 let _ = prod.try_push(s);
@@ -561,6 +681,8 @@ where
     let stream = dev.build_output_stream::<T, _, _>(
         cfg,
         move |data: &mut [T], _| {
+            // Output gain is read on every callback, so the volume slider is
+            // applied with device-buffer latency.
             let gain = shared.output_gain.load();
             for frame in data.chunks_exact_mut(channels) {
                 let s = (cons.try_pop().unwrap_or(0.0) * gain).clamp(-1.0, 1.0);

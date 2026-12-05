@@ -1,0 +1,8 @@
+//! Steam-style desktop GUI built with `egui` / `eframe`.
+
+pub mod app;
+pub mod i18n;
+pub mod settings_view;
+pub mod theme;
+pub mod util;
+pub mod widgets;
