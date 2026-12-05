@@ -58,6 +58,7 @@ pub mod jitter;
 pub mod net;
 pub mod protocol;
 pub mod settings;
+pub mod transfer;
 
 pub use audio::{DeviceInfo, DeviceKind, DeviceList};
 pub use engine::Engine;

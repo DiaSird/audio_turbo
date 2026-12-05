@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod i18n;
+pub mod media;
 pub mod settings_view;
 pub mod theme;
 pub mod util;

@@ -6,19 +6,21 @@
 //! the chat header.
 
 use super::i18n::I18n;
+use super::media::{self, Job, LinkPreview, Source};
 use super::settings_view::{KeyTarget, Page};
 use super::theme::*;
 use super::{util, widgets as w};
 use audio_turbo::net::resolve;
 use audio_turbo::{CallState, Engine, Friend, NetEvent, Settings, TransmitMode};
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Frame, Key, KeyboardShortcut, Layout,
-    Margin, Modifiers, RichText, ScrollArea, Sense, Ui, pos2, vec2,
+    Margin, Modifiers, RichText, ScrollArea, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Delay between the last settings change and writing the file.
@@ -27,6 +29,12 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 const TOAST_TIME: Duration = Duration::from_secs(5);
 /// Maximum chat message length accepted by the input box.
 const MAX_MESSAGE_CHARS: usize = 500;
+/// Link previews fetched per message.
+const MAX_PREVIEWS_PER_MESSAGE: usize = 3;
+/// Largest size of an image thumbnail in the chat.
+const THUMB_MAX: egui::Vec2 = egui::vec2(360.0, 280.0);
+/// Image file extensions offered by the attach dialog.
+const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
 /// Who wrote a chat line.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,8 +48,42 @@ enum LineKind {
 struct ChatLine {
     kind: LineKind,
     name: String,
-    text: String,
+    body: Body,
     time: String,
+}
+
+/// Content of a chat line.
+enum Body {
+    Text(String),
+    Image(ChatImage),
+}
+
+/// An image in the chat.
+struct ChatImage {
+    texture: TextureHandle,
+    /// Encoded bytes as transmitted (for "Save image").
+    data: Arc<Vec<u8>>,
+    status: ImageStatus,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImageStatus {
+    /// Our image, transfer id still in flight.
+    Sending(u32),
+    Delivered,
+    Failed,
+    /// Received from the friend.
+    Received,
+}
+
+/// State of a link preview, keyed by URL.
+enum PreviewState {
+    Loading,
+    Ready {
+        preview: LinkPreview,
+        texture: Option<TextureHandle>,
+    },
+    None,
 }
 
 /// Conversation with one friend.
@@ -91,6 +133,12 @@ pub struct App {
     /// `friends` as of the last address resolution, and the results.
     resolved_for: Vec<Friend>,
     resolved: Vec<Option<SocketAddr>>,
+    /// Background jobs (image encode/decode, link previews).
+    jobs_tx: Sender<Job>,
+    jobs_rx: Receiver<Job>,
+    previews: HashMap<String, PreviewState>,
+    /// Full-size image viewer.
+    viewer: Option<(TextureHandle, Arc<Vec<u8>>)>,
 }
 
 impl App {
@@ -98,7 +146,12 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, path: PathBuf) -> Self {
         super::theme::apply(&cc.egui_ctx);
         let settings = Settings::load(&path);
+        let (jobs_tx, jobs_rx) = crossbeam_channel::unbounded();
         let mut app = Self {
+            jobs_tx,
+            jobs_rx,
+            previews: HashMap::new(),
+            viewer: None,
             i18n: I18n::new(settings.language),
             saved: settings.clone(),
             settings,
@@ -214,7 +267,7 @@ impl App {
             .push(ChatLine {
                 kind: LineKind::System,
                 name: String::new(),
-                text,
+                body: Body::Text(text),
                 time: util::now_hhmm(),
             });
     }
@@ -248,7 +301,7 @@ impl App {
         chat.lines.push(ChatLine {
             kind: LineKind::Mine,
             name: self.settings.display_name.clone(),
-            text,
+            body: Body::Text(text),
             time: util::now_hhmm(),
         });
         if let Err(e) = result {
@@ -267,7 +320,7 @@ impl App {
                 if self
                     .call_state()
                     .peer()
-                    .is_some_and(|p| resolve(&k).is_ok_and(|a| a == p))
+                    .is_some_and(|p| resolve(&k).is_ok_and(|a| a.ip() == p.ip()))
                     && let Some(e) = &self.engine
                 {
                     e.hangup();
@@ -307,7 +360,7 @@ impl App {
                     chat.lines.push(ChatLine {
                         kind: LineKind::Theirs,
                         name,
-                        text,
+                        body: Body::Text(text),
                         time: util::now_hhmm(),
                     });
                     if !visible {
@@ -344,7 +397,180 @@ impl App {
                     }
                     self.toast(format!("{name}: {reason_text}"));
                 }
+                NetEvent::Image { from, data } => {
+                    let Some(i) = self.friend_by_addr(from) else {
+                        continue;
+                    };
+                    let f = &self.settings.friends[i];
+                    media::decode_incoming(
+                        self.jobs_tx.clone(),
+                        f.addr.clone(),
+                        f.name.clone(),
+                        data,
+                    );
+                }
+                NetEvent::ImageSent { id, ok } => {
+                    let status = if ok {
+                        ImageStatus::Delivered
+                    } else {
+                        ImageStatus::Failed
+                    };
+                    for chat in self.chats.values_mut() {
+                        for line in &mut chat.lines {
+                            if let Body::Image(img) = &mut line.body
+                                && img.status == ImageStatus::Sending(id)
+                            {
+                                img.status = status;
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    /// Applies finished background jobs.
+    fn pump_jobs(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        while let Ok(job) = self.jobs_rx.try_recv() {
+            match job {
+                Job::Outgoing { key, data, image } => {
+                    let texture = ctx.load_texture("chat-image", image, TextureOptions::LINEAR);
+                    let result = match &self.engine {
+                        Some(engine) => {
+                            resolve(&key).and_then(|addr| engine.send_image(addr, data.clone()))
+                        }
+                        None => Err(anyhow::anyhow!(self.i18n.t("status.offline").to_owned())),
+                    };
+                    let status = match &result {
+                        Ok(id) => ImageStatus::Sending(*id),
+                        Err(_) => ImageStatus::Failed,
+                    };
+                    self.chats
+                        .entry(key.clone())
+                        .or_default()
+                        .lines
+                        .push(ChatLine {
+                            kind: LineKind::Mine,
+                            name: self.settings.display_name.clone(),
+                            body: Body::Image(ChatImage {
+                                texture,
+                                data: Arc::new(data),
+                                status,
+                            }),
+                            time: util::now_hhmm(),
+                        });
+                    if let Err(e) = result {
+                        let msg = self
+                            .i18n
+                            .tf("error.send_failed", &[("error", &e.to_string())]);
+                        self.system_line(&key, msg);
+                    }
+                }
+                Job::Incoming {
+                    key,
+                    name,
+                    data,
+                    image,
+                } => {
+                    let texture = ctx.load_texture("chat-image", image, TextureOptions::LINEAR);
+                    if !self.tabs.contains(&key) {
+                        self.tabs.push(key.clone());
+                        if self.active_tab.is_none() {
+                            self.active_tab = Some(key.clone());
+                        }
+                    }
+                    let visible = focused && self.active_tab.as_deref() == Some(&key);
+                    let chat = self.chats.entry(key).or_default();
+                    chat.lines.push(ChatLine {
+                        kind: LineKind::Theirs,
+                        name,
+                        body: Body::Image(ChatImage {
+                            texture,
+                            data: Arc::new(data),
+                            status: ImageStatus::Received,
+                        }),
+                        time: util::now_hhmm(),
+                    });
+                    if !visible {
+                        chat.unread += 1;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ));
+                    }
+                }
+                Job::Failed { key, error } => {
+                    let msg = self.i18n.tf("error.image_failed", &[("error", &error)]);
+                    self.system_line(&key, msg);
+                }
+                Job::Preview { url, preview } => {
+                    let state = match preview {
+                        Some(mut preview) => {
+                            let texture = preview.image.take().map(|img| {
+                                ctx.load_texture("link-preview", img, TextureOptions::LINEAR)
+                            });
+                            PreviewState::Ready { preview, texture }
+                        }
+                        None => PreviewState::None,
+                    };
+                    self.previews.insert(url, state);
+                }
+            }
+        }
+    }
+
+    /// Sends an image to the active chat (encoding happens in the background).
+    fn send_image(&mut self, source: Source) {
+        if let Some(key) = self.active_tab.clone() {
+            media::prepare_outgoing(self.jobs_tx.clone(), key, source);
+        }
+    }
+
+    /// Clipboard images (Ctrl+V) and files dropped onto the window.
+    fn handle_image_input(&mut self, ctx: &egui::Context) {
+        if self.active_tab.is_none() || self.settings_open || self.add_friend.is_some() {
+            return;
+        }
+        let (pasted, dropped) = ctx.input(|i| {
+            let pasted: Vec<_> = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::PasteImage(img) => Some(img.clone()),
+                    _ => None,
+                })
+                .collect();
+            let dropped: Vec<PathBuf> = i
+                .raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect();
+            (pasted, dropped)
+        });
+        for img in pasted {
+            self.send_image(Source::Pixels(img));
+        }
+        for path in dropped {
+            let is_image = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()));
+            if is_image {
+                self.send_image(Source::File(path));
+            } else if let Some(key) = self.active_tab.clone() {
+                let msg = self.i18n.t("error.not_an_image").to_owned();
+                self.system_line(&key, msg);
+            }
+        }
+    }
+
+    fn attach_image(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter(self.i18n.t("chat.image_files"), &IMAGE_EXTENSIONS)
+            .pick_file()
+        {
+            self.send_image(Source::File(path));
         }
     }
 
@@ -476,7 +702,7 @@ impl App {
     fn friend_row(&self, ui: &mut Ui, i: usize, call: &CallState) -> Option<Action> {
         let f = &self.settings.friends[i];
         let addr = self.resolved.get(i).copied().flatten();
-        let in_this_call = addr.is_some() && call.peer() == addr;
+        let in_this_call = same_ip(call.peer(), addr);
         let (status, color) = match call {
             CallState::Active(_) if in_this_call => {
                 (self.i18n.t("status.in_voice").to_owned(), IN_CALL)
@@ -619,6 +845,19 @@ impl App {
             if let Some(h) = hint {
                 w::sublabel(ui, &h);
             }
+            let (sent, received) = engine.voice_packets();
+            ui.label(
+                RichText::new(self.i18n.tf(
+                    "voice.packets",
+                    &[
+                        ("sent", &sent.to_string()),
+                        ("received", &received.to_string()),
+                    ],
+                ))
+                .size(11.0)
+                .color(TEXT_DIM),
+            )
+            .on_hover_text(self.i18n.t("voice.packets_hint"));
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -690,13 +929,14 @@ impl App {
 
         // Input box at the bottom.
         let mut send = false;
+        let mut attach = false;
         egui::Panel::bottom("chat_input")
             .resizable(false)
             .frame(Frame::new().fill(PANEL).inner_margin(Margin::same(12)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let chat = self.chats.entry(key.clone()).or_default();
-                    let send_w = 90.0;
+                    let send_w = 130.0;
                     let edit = egui::TextEdit::multiline(&mut chat.input)
                         .desired_rows(2)
                         .desired_width(ui.available_width() - send_w)
@@ -710,6 +950,12 @@ impl App {
                         send = true;
                         resp.request_focus();
                     }
+                    if w::icon_button(ui, "🖼")
+                        .on_hover_text(self.i18n.t("chat.attach_image"))
+                        .clicked()
+                    {
+                        attach = true;
+                    }
                     if w::primary_button(ui, self.i18n.t("chat.send")).clicked() {
                         send = true;
                     }
@@ -718,9 +964,17 @@ impl App {
         if send {
             self.send_current(&key);
         }
+        if attach {
+            self.attach_image();
+        }
 
         // Message history.
+        let mut open_viewer = None;
+        let mut wanted_previews = Vec::new();
         let chat = self.chats.entry(key.clone()).or_default();
+        let previews = &self.previews;
+        let i18n = &self.i18n;
+        let show_previews = self.settings.link_previews;
         ScrollArea::vertical()
             .auto_shrink([false, false])
             .stick_to_bottom(true)
@@ -728,48 +982,108 @@ impl App {
                 ui.add_space(8.0);
                 let mut prev: Option<(LineKind, &str)> = None;
                 for line in &chat.lines {
-                    match line.kind {
-                        LineKind::System => {
+                    if line.kind == LineKind::System {
+                        if let Body::Text(text) = &line.body {
                             ui.horizontal(|ui| {
                                 ui.add_space(16.0);
                                 ui.label(
-                                    RichText::new(format!("{}  {}", line.time, line.text))
+                                    RichText::new(format!("{}  {text}", line.time))
                                         .size(12.0)
                                         .color(TEXT_DIM)
                                         .italics(),
                                 );
                             });
-                            prev = None;
                         }
-                        kind => {
-                            if prev != Some((kind, line.name.as_str())) {
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(16.0);
-                                    let color = if kind == LineKind::Mine {
-                                        ONLINE
-                                    } else {
-                                        IN_CALL
-                                    };
-                                    ui.label(
-                                        RichText::new(&line.name).size(14.0).strong().color(color),
-                                    );
-                                    ui.label(RichText::new(&line.time).size(11.0).color(TEXT_DIM));
-                                });
+                        prev = None;
+                        continue;
+                    }
+                    if prev != Some((line.kind, line.name.as_str())) {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(16.0);
+                            let color = if line.kind == LineKind::Mine {
+                                ONLINE
+                            } else {
+                                IN_CALL
+                            };
+                            ui.label(RichText::new(&line.name).size(14.0).strong().color(color));
+                            ui.label(RichText::new(&line.time).size(11.0).color(TEXT_DIM));
+                        });
+                    }
+                    prev = Some((line.kind, line.name.as_str()));
+                    match &line.body {
+                        Body::Text(text) => {
+                            let urls = media::find_urls(text);
+                            message_text(ui, i18n, text, &urls);
+                            if show_previews {
+                                for r in urls.into_iter().take(MAX_PREVIEWS_PER_MESSAGE) {
+                                    let url = &text[r];
+                                    match previews.get(url) {
+                                        None => wanted_previews.push(url.to_owned()),
+                                        Some(state) => {
+                                            if let Some(tex) = preview_card(ui, i18n, url, state) {
+                                                open_viewer = Some((tex, Arc::new(Vec::new())));
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add_space(16.0);
-                                ui.add(
-                                    egui::Label::new(RichText::new(&line.text).size(15.0))
-                                        .selectable(true),
-                                );
-                            });
-                            prev = Some((kind, line.name.as_str()));
+                        }
+                        Body::Image(img) => {
+                            if chat_image(ui, i18n, img) {
+                                open_viewer = Some((img.texture.clone(), img.data.clone()));
+                            }
                         }
                     }
                 }
                 ui.add_space(8.0);
             });
+        for url in wanted_previews {
+            self.previews.insert(url.clone(), PreviewState::Loading);
+            media::fetch_preview(self.jobs_tx.clone(), url);
+        }
+        if open_viewer.is_some() {
+            self.viewer = open_viewer;
+        }
+
+        // Drop hint while files are dragged over the window.
+        if ui.ctx().input(|i| !i.raw.hovered_files.is_empty()) {
+            let rect = ui.max_rect();
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, BG.gamma_multiply(0.85));
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                self.i18n.t("chat.drop_image"),
+                FontId::proportional(20.0),
+                ACCENT_HOVER,
+            );
+        }
+    }
+
+    fn image_viewer(&mut self, ctx: &egui::Context) {
+        let Some((texture, data)) = self.viewer.clone() else {
+            return;
+        };
+        let mut close = false;
+        let screen = ctx.content_rect();
+        let modal = egui::Modal::new(egui::Id::unique("image_viewer")).show(ctx, |ui| {
+            let max = screen.size() * 0.85 - vec2(0.0, 60.0);
+            let size = fit(texture.resolution_vec2(), max);
+            ui.add(egui::Image::new((texture.id(), size)));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if !data.is_empty() && w::button(ui, self.i18n.t("image.save")).clicked() {
+                    save_image(&data);
+                }
+                if w::button(ui, self.i18n.t("image.close")).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if close || modal.should_close() {
+            self.viewer = None;
+        }
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
@@ -846,7 +1160,7 @@ impl App {
     fn chat_header(&mut self, ui: &mut Ui, friend: &Friend) {
         let call = self.call_state();
         let addr = resolve(&friend.addr).ok();
-        let this_call = addr.is_some() && call.peer() == addr;
+        let this_call = same_ip(call.peer(), addr);
         let mut start = false;
         Frame::new()
             .fill(ROW_BG)
@@ -1043,6 +1357,8 @@ impl eframe::App for App {
         self.i18n.set_language(self.settings.language);
         self.refresh_resolved();
         self.pump_events(&ctx);
+        self.pump_jobs(&ctx);
+        self.handle_image_input(&ctx);
         if let Some(engine) = &mut self.engine {
             engine.apply(&self.settings);
             engine.poll_hotkey();
@@ -1063,6 +1379,7 @@ impl eframe::App for App {
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| self.chat_area(ui));
 
+        self.image_viewer(&ctx);
         self.incoming_call_modal(&ctx);
         self.add_friend_window(&ctx);
         if self.settings_open {
@@ -1077,5 +1394,207 @@ impl eframe::App for App {
         if self.settings != self.saved {
             self.save();
         }
+    }
+}
+
+/// Whether two optional addresses share an IP (the port may differ when the
+/// peer's traffic passes through a NAT or VPN).
+fn same_ip(a: Option<SocketAddr>, b: Option<SocketAddr>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a.ip() == b.ip())
+}
+
+/// Scales `size` down (never up) to fit into `max`.
+fn fit(size: egui::Vec2, max: egui::Vec2) -> egui::Vec2 {
+    let scale = (max.x / size.x).min(max.y / size.y).min(1.0);
+    size * scale
+}
+
+/// Message text with clickable links.
+fn message_text(ui: &mut Ui, i18n: &I18n, text: &str, urls: &[std::ops::Range<usize>]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(16.0);
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let mut pos = 0;
+        for r in urls {
+            if r.start > pos {
+                ui.add(
+                    egui::Label::new(RichText::new(&text[pos..r.start]).size(15.0))
+                        .selectable(true),
+                );
+            }
+            let url = &text[r.clone()];
+            // Click opens the default browser (eframe's `links` feature).
+            let resp = ui.hyperlink_to(RichText::new(url).size(15.0), url);
+            link_menu(&resp, i18n, url);
+            pos = r.end;
+        }
+        if pos < text.len() {
+            ui.add(egui::Label::new(RichText::new(&text[pos..]).size(15.0)).selectable(true));
+        }
+    });
+}
+
+/// Opens `url` in the default browser.
+fn open_in_browser(ctx: &egui::Context, url: &str) {
+    ctx.open_url(egui::OpenUrl::new_tab(url));
+}
+
+/// Right-click menu of a link: open in browser / copy.
+fn link_menu(resp: &egui::Response, i18n: &I18n, url: &str) {
+    resp.context_menu(|ui| {
+        if ui.button(i18n.t("link.open")).clicked() {
+            open_in_browser(ui.ctx(), url);
+            ui.close();
+        }
+        if ui.button(i18n.t("link.copy")).clicked() {
+            ui.ctx().copy_text(url.to_owned());
+            ui.close();
+        }
+    });
+}
+
+/// Steam-like embed under a message. Clicking a page card opens the link in
+/// the browser; clicking a directly linked image returns its texture so the
+/// caller can show it in the viewer.
+fn preview_card(
+    ui: &mut Ui,
+    i18n: &I18n,
+    url: &str,
+    state: &PreviewState,
+) -> Option<TextureHandle> {
+    let PreviewState::Ready { preview, texture } = state else {
+        return None;
+    };
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        if preview.is_image {
+            if let Some(tex) = texture {
+                let size = fit(tex.resolution_vec2(), THUMB_MAX);
+                let resp = ui
+                    .add(egui::Image::new((tex.id(), size)).sense(Sense::click()))
+                    .on_hover_cursor(egui::CursorIcon::ZoomIn)
+                    .on_hover_text(url);
+                if resp.clicked() {
+                    clicked = Some(tex.clone());
+                }
+                link_menu(&resp, i18n, url);
+            }
+            return;
+        }
+        let card = Frame::new()
+            .fill(ROW_BG)
+            .corner_radius(CornerRadius::same(3))
+            .inner_margin(Margin {
+                left: 12,
+                right: 12,
+                top: 8,
+                bottom: 10,
+            })
+            .show(ui, |ui| {
+                ui.set_max_width(420.0);
+                // Accent bar on the left, like Steam and Discord embeds.
+                let r = ui.max_rect();
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_max(
+                        pos2(r.left() - 12.0, r.top() - 8.0),
+                        pos2(r.left() - 9.0, r.bottom() + 10.0),
+                    ),
+                    CornerRadius::ZERO,
+                    ACCENT,
+                );
+                ui.label(RichText::new(&preview.site).size(11.0).color(TEXT_DIM));
+                if let Some(title) = &preview.title {
+                    ui.label(RichText::new(title).size(14.0).strong().color(ACCENT_HOVER));
+                }
+                if let Some(desc) = &preview.description {
+                    let short: String = desc.chars().take(240).collect();
+                    let ellipsis = if short.len() < desc.len() { "…" } else { "" };
+                    ui.label(
+                        RichText::new(format!("{short}{ellipsis}"))
+                            .size(13.0)
+                            .color(TEXT),
+                    );
+                }
+                if let Some(tex) = texture {
+                    ui.add_space(4.0);
+                    let size = fit(tex.resolution_vec2(), vec2(400.0, 220.0));
+                    ui.add(egui::Image::new((tex.id(), size)));
+                }
+            });
+        // The whole card is one link.
+        let resp = ui
+            .interact(
+                card.response.rect,
+                ui.scope_id().with(("preview", url)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(url);
+        if resp.hovered() {
+            ui.painter().rect_stroke(
+                card.response.rect,
+                CornerRadius::same(3),
+                egui::Stroke::new(1.0, ACCENT_DIM),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if resp.clicked() {
+            open_in_browser(ui.ctx(), url);
+        }
+        link_menu(&resp, i18n, url);
+    });
+    clicked
+}
+
+/// Image line with its delivery status. Returns `true` when clicked.
+fn chat_image(ui: &mut Ui, i18n: &I18n, img: &ChatImage) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        let size = fit(img.texture.resolution_vec2(), THUMB_MAX);
+        let resp = ui.add(
+            egui::Image::new((img.texture.id(), size))
+                .corner_radius(CornerRadius::same(3))
+                .sense(Sense::click()),
+        );
+        let resp = resp.on_hover_cursor(egui::CursorIcon::ZoomIn);
+        clicked = resp.clicked();
+        resp.context_menu(|ui| {
+            if ui.button(i18n.t("image.save")).clicked() {
+                save_image(&img.data);
+                ui.close();
+            }
+        });
+    });
+    let status = match img.status {
+        ImageStatus::Sending(_) => Some((i18n.t("image.sending"), TEXT_DIM)),
+        ImageStatus::Failed => Some((i18n.t("image.failed"), RED)),
+        ImageStatus::Delivered | ImageStatus::Received => None,
+    };
+    if let Some((text, color)) = status {
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.label(RichText::new(text).size(11.0).color(color));
+        });
+    }
+    clicked
+}
+
+/// Asks for a file name and writes the encoded image.
+fn save_image(data: &[u8]) {
+    let ext = match image::guess_format(data) {
+        Ok(image::ImageFormat::Jpeg) => "jpg",
+        Ok(image::ImageFormat::Gif) => "gif",
+        Ok(image::ImageFormat::WebP) => "webp",
+        Ok(image::ImageFormat::Bmp) => "bmp",
+        _ => "png",
+    };
+    if let Some(path) = rfd::FileDialog::new()
+        .set_file_name(format!("image.{ext}"))
+        .add_filter(ext, &[ext])
+        .save_file()
+    {
+        let _ = std::fs::write(path, data);
     }
 }

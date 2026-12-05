@@ -208,6 +208,23 @@ impl Engine {
         self.net.send_message(to, text)
     }
 
+    /// Sends an encoded image (PNG, JPEG, ...; at most
+    /// [`MAX_IMAGE_BYTES`](crate::protocol::MAX_IMAGE_BYTES)).
+    ///
+    /// Returns a transfer id; [`NetEvent::ImageSent`] reports delivery.
+    pub fn send_image(&self, to: SocketAddr, data: Vec<u8>) -> anyhow::Result<u32> {
+        self.net.send_image(to, data)
+    }
+
+    /// Voice packets `(sent, received)` since the engine started. Useful to
+    /// tell whether audio is leaving this machine and arriving from the peer.
+    pub fn voice_packets(&self) -> (u64, u64) {
+        (
+            self.shared.frames_sent.load(Ordering::Relaxed),
+            self.shared.frames_received.load(Ordering::Relaxed),
+        )
+    }
+
     /// Starts a voice chat (sends an invite).
     pub fn start_call(&self, to: SocketAddr) -> anyhow::Result<()> {
         self.net.start_call(to)

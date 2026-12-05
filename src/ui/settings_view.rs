@@ -484,6 +484,16 @@ impl App {
         if !name.trim().is_empty() {
             self.settings.display_name = name;
         }
+        let mut previews = self.settings.link_previews;
+        setting_row(
+            ui,
+            self.i18n.t("interface.link_previews"),
+            Some(self.i18n.t("interface.link_previews_desc")),
+            |ui| {
+                w::toggle(ui, &mut previews);
+            },
+        );
+        self.settings.link_previews = previews;
     }
 
     fn connection_page(&mut self, ui: &mut Ui) {

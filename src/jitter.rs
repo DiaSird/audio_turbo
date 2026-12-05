@@ -41,6 +41,14 @@ impl JitterBuffer {
 
     /// Inserts a received frame.
     pub fn push(&mut self, seq: u32, samples: Vec<i16>) {
+        // Far behind the playback position: the sender restarted its
+        // sequence (new call or restart), so resynchronize.
+        if self
+            .next_seq
+            .is_some_and(|n| n.saturating_sub(seq) > 10 * MAX_FRAMES as u32)
+        {
+            self.reset();
+        }
         // Older than the playback position: too late.
         if self.next_seq.is_some_and(|n| seq < n) {
             return;
@@ -119,6 +127,17 @@ mod tests {
         j.push(0, f(0)); // late packet is dropped
         assert_eq!(j.pop().unwrap()[0], 99);
         assert!(j.is_empty());
+    }
+
+    #[test]
+    fn resyncs_when_sender_restarts() {
+        let mut j = JitterBuffer::new(1);
+        for s in 1000..1003 {
+            j.push(s, f(1));
+            assert!(j.pop().is_some());
+        }
+        j.push(0, f(7));
+        assert_eq!(j.pop().unwrap()[0], 7);
     }
 
     #[test]

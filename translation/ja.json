@@ -122,5 +122,21 @@
   "error.retry": "再試行",
   "error.call_failed": "ボイスチャットを開始できませんでした: {error}",
   "error.send_failed": "メッセージを送信できませんでした: {error}",
-  "error.save_failed": "設定を保存できませんでした: {error}"
+  "error.save_failed": "設定を保存できませんでした: {error}",
+
+  "chat.attach_image": "画像を送信（Ctrl+V で貼り付け、ファイルのドロップも可能）",
+  "chat.image_files": "画像",
+  "chat.drop_image": "ドロップして画像を送信",
+  "image.save": "画像を保存…",
+  "image.close": "閉じる",
+  "image.sending": "送信中…",
+  "image.failed": "送信できませんでした",
+  "error.image_failed": "画像を処理できませんでした: {error}",
+  "error.not_an_image": "送信できるのは画像ファイル（PNG、JPEG、GIF、WebP、BMP）のみです。",
+  "voice.packets": "音声パケット: 送信 {sent} / 受信 {received}",
+  "voice.packets_hint": "「受信」が 0 のままなら、相手の音声がこの PC に届いていません。この PC のファイアウォールと、相手のフレンドリストに正しいアドレスであなたが登録されているかを確認してください。",
+  "interface.link_previews": "リンクのプレビューを表示",
+  "interface.link_previews_desc": "メッセージ内のリンクのタイトルと画像を読み込みます。リンク先のサイトにあなたの IP アドレスが伝わります。",
+  "link.open": "ブラウザで開く",
+  "link.copy": "リンクをコピー"
 }
