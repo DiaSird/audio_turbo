@@ -5,7 +5,8 @@
 //! ```
 //!
 //! Every packet is at most ~1.1 kB, so it is not fragmented even on VPN links
-//! with an MTU of 1280 bytes.
+//! with an MTU of 1280 bytes. Images are split into [`CHUNK_DATA`]-byte chunks
+//! (see [`crate::transfer`]).
 
 use crate::dsp::FRAME_SAMPLES;
 
@@ -15,9 +16,15 @@ const VERSION: u8 = 1;
 pub const MAX_TEXT: usize = 1000;
 /// Maximum length of a display name in bytes.
 pub const MAX_NAME: usize = 64;
+/// Payload bytes per image chunk.
+pub const CHUNK_DATA: usize = 1024;
+/// Largest image accepted by the transfer layer.
+pub const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+/// Most chunk indices listed in one [`Packet::ImageNack`].
+pub const MAX_NACK: usize = 200;
 
 /// A decoded packet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Packet {
     /// Chat message with the sender's display name.
     Text {
@@ -46,6 +53,32 @@ pub enum Packet {
         /// Exactly [`FRAME_SAMPLES`] samples.
         samples: Vec<i16>,
     },
+    /// One piece of an image. Every chunk repeats the transfer header, so the
+    /// receiver can start from whichever chunk arrives first.
+    ImageChunk {
+        /// Transfer id chosen by the sender.
+        id: u32,
+        /// Chunk index, `0..count`.
+        index: u32,
+        /// Number of chunks.
+        count: u32,
+        /// Total image size in bytes.
+        total: u32,
+        /// At most [`CHUNK_DATA`] bytes.
+        data: Vec<u8>,
+    },
+    /// The whole image arrived.
+    ImageAck {
+        /// Transfer id.
+        id: u32,
+    },
+    /// Chunks the receiver is still missing (at most [`MAX_NACK`]).
+    ImageNack {
+        /// Transfer id.
+        id: u32,
+        /// Missing chunk indices.
+        missing: Vec<u32>,
+    },
 }
 
 impl Packet {
@@ -58,6 +91,9 @@ impl Packet {
             Packet::Hangup => 5,
             Packet::Keepalive => 6,
             Packet::Voice { .. } => 7,
+            Packet::ImageChunk { .. } => 8,
+            Packet::ImageAck { .. } => 9,
+            Packet::ImageNack { .. } => 10,
         }
     }
 
@@ -82,6 +118,25 @@ impl Packet {
                 b.extend_from_slice(&seq.to_le_bytes());
                 for s in samples {
                     b.extend_from_slice(&s.to_le_bytes());
+                }
+            }
+            Packet::ImageChunk {
+                id,
+                index,
+                count,
+                total,
+                data,
+            } => {
+                for v in [id, index, count, total] {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+                b.extend_from_slice(&data[..data.len().min(CHUNK_DATA)]);
+            }
+            Packet::ImageAck { id } => b.extend_from_slice(&id.to_le_bytes()),
+            Packet::ImageNack { id, missing } => {
+                b.extend_from_slice(&id.to_le_bytes());
+                for m in missing.iter().take(MAX_NACK) {
+                    b.extend_from_slice(&m.to_le_bytes());
                 }
             }
         }
@@ -125,6 +180,48 @@ impl Packet {
                     .collect();
                 Packet::Voice { seq, samples }
             }
+            8 => {
+                if p.len() < 16 || p.len() > 16 + CHUNK_DATA {
+                    return None;
+                }
+                let w: Vec<u32> = p[..16]
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&c| u32::from_le_bytes(c))
+                    .collect();
+                let (id, index, count, total) = (w[0], w[1], w[2], w[3]);
+                if index >= count
+                    || total as usize > MAX_IMAGE_BYTES
+                    || count as usize != (total as usize).div_ceil(CHUNK_DATA)
+                {
+                    return None;
+                }
+                Packet::ImageChunk {
+                    id,
+                    index,
+                    count,
+                    total,
+                    data: p[16..].to_vec(),
+                }
+            }
+            9 if p.len() == 4 => Packet::ImageAck {
+                id: u32::from_le_bytes(p.try_into().ok()?),
+            },
+            10 => {
+                if p.len() < 4 || !(p.len() - 4).is_multiple_of(4) || (p.len() - 4) / 4 > MAX_NACK {
+                    return None;
+                }
+                Packet::ImageNack {
+                    id: u32::from_le_bytes(p[..4].try_into().ok()?),
+                    missing: p[4..]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|&c| u32::from_le_bytes(c))
+                        .collect(),
+                }
+            }
             _ => return None,
         })
     }
@@ -162,6 +259,18 @@ mod tests {
                 seq: 42,
                 samples: (0..FRAME_SAMPLES as i16).collect(),
             },
+            Packet::ImageChunk {
+                id: 7,
+                index: 1,
+                count: 2,
+                total: CHUNK_DATA as u32 + 3,
+                data: vec![1, 2, 3],
+            },
+            Packet::ImageAck { id: 7 },
+            Packet::ImageNack {
+                id: 7,
+                missing: vec![0, 5, 9],
+            },
         ];
         for p in pkts {
             assert_eq!(Packet::decode(&p.encode()), Some(p));
@@ -169,12 +278,27 @@ mod tests {
     }
 
     #[test]
-    fn voice_packet_fits_vpn_mtu() {
-        let p = Packet::Voice {
+    fn packets_fit_vpn_mtu() {
+        let voice = Packet::Voice {
             seq: 0,
             samples: vec![0; FRAME_SAMPLES],
         };
-        assert!(p.encode().len() + 28 < 1200);
+        let chunk = Packet::ImageChunk {
+            id: 0,
+            index: 0,
+            count: 1,
+            total: CHUNK_DATA as u32,
+            data: vec![0; CHUNK_DATA],
+        };
+        let nack = Packet::ImageNack {
+            id: 0,
+            missing: vec![0; MAX_NACK],
+        };
+        for p in [voice, chunk, nack] {
+            // 28 bytes of IPv4 + UDP headers; 1280 is the IPv6 minimum MTU
+            // used by Tailscale and WireGuard.
+            assert!(p.encode().len() + 28 <= 1280, "{p:?}");
+        }
     }
 
     #[test]

@@ -5,6 +5,11 @@
 //! addresses. Packets from IP addresses that are not in the friend list are
 //! silently dropped.
 //!
+//! Peers are matched by **IP address only**, and the call follows the source
+//! port the peer actually uses. Some VPNs and NATs rewrite the UDP source
+//! port; matching the exact `ip:port` would then accept the signalling but
+//! drop every voice packet.
+//!
 //! Call flow (similar to Steam voice chat):
 //!
 //! ```text
@@ -18,10 +23,11 @@
 
 use crate::audio::Shared;
 use crate::protocol::Packet;
+use crate::transfer::{self, Action, Transfers};
 use crossbeam_channel::{Receiver, Sender};
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,6 +37,15 @@ const KEEPALIVE: Duration = Duration::from_secs(1);
 const PEER_TIMEOUT: Duration = Duration::from_secs(10);
 /// An unanswered invite expires after this long.
 const RING_TIMEOUT: Duration = Duration::from_secs(30);
+/// Image chunks sent back to back before a short pause.
+const PACE_BURST: usize = 16;
+/// Pause between bursts (16 KiB / 2 ms ≈ 8 MB/s at most).
+const PACE_SLEEP: Duration = Duration::from_millis(2);
+
+/// Whether two addresses belong to the same peer (same IP, any port).
+fn same_peer(a: SocketAddr, b: SocketAddr) -> bool {
+    a.ip() == b.ip()
+}
 
 /// State of the (single) voice call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +129,20 @@ pub enum NetEvent {
         /// Reason.
         reason: EndReason,
     },
+    /// A friend sent an image.
+    Image {
+        /// Sender address.
+        from: SocketAddr,
+        /// Encoded image (PNG, JPEG, GIF, WebP, ...), as sent.
+        data: Vec<u8>,
+    },
+    /// An image we sent was delivered (`ok`) or gave up after retries.
+    ImageSent {
+        /// Id returned by [`Net::send_image`].
+        id: u32,
+        /// Whether the receiver acknowledged it.
+        ok: bool,
+    },
 }
 
 struct Inner {
@@ -125,6 +154,9 @@ struct Inner {
     events: Sender<NetEvent>,
     stop: Arc<AtomicBool>,
     display_name: Mutex<String>,
+    /// Incremented for every call that becomes active; restarts voice `seq`.
+    call_gen: AtomicU32,
+    transfers: Mutex<Transfers>,
 }
 
 /// Handle to the network threads. Cheap to clone.
@@ -158,7 +190,7 @@ impl Net {
         stop: Arc<AtomicBool>,
     ) -> anyhow::Result<Self> {
         let socket = UdpSocket::bind(("0.0.0.0", port))?;
-        socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+        socket.set_read_timeout(Some(Duration::from_millis(50)))?;
         let inner = Arc::new(Inner {
             socket,
             shared,
@@ -167,6 +199,8 @@ impl Net {
             events,
             stop,
             display_name: Mutex::new(String::new()),
+            call_gen: AtomicU32::new(0),
+            transfers: Mutex::new(Transfers::default()),
         });
         let rx = inner.clone();
         std::thread::Builder::new()
@@ -209,6 +243,29 @@ impl Net {
             },
             to,
         )
+    }
+
+    /// Sends an encoded image (at most
+    /// [`MAX_IMAGE_BYTES`](crate::protocol::MAX_IMAGE_BYTES)).
+    ///
+    /// Returns a transfer id; [`NetEvent::ImageSent`] reports the outcome.
+    pub fn send_image(&self, to: SocketAddr, data: Vec<u8>) -> anyhow::Result<u32> {
+        let data = Arc::new(data);
+        let id = self
+            .inner
+            .transfers
+            .lock()
+            .unwrap()
+            .start(to, data.clone(), Instant::now())?;
+        let inner = self.inner.clone();
+        std::thread::Builder::new()
+            .name("net-image".into())
+            .spawn(move || {
+                let packets =
+                    (0..transfer::chunk_count(data.len())).map(|i| transfer::chunk(id, &data, i));
+                inner.send_paced(packets, to);
+            })?;
+        Ok(id)
     }
 
     /// Starts a voice chat by inviting `to`.
@@ -264,6 +321,46 @@ impl Inner {
         Ok(())
     }
 
+    /// Sends many packets without flooding the link.
+    fn send_paced(&self, packets: impl IntoIterator<Item = Packet>, to: SocketAddr) {
+        for (i, p) in packets.into_iter().enumerate() {
+            if i > 0 && i % PACE_BURST == 0 {
+                std::thread::sleep(PACE_SLEEP);
+            }
+            let _ = self.send(&p, to);
+        }
+    }
+
+    fn run_actions(&self, actions: Vec<Action>) {
+        let mut resend = Vec::new();
+        for a in actions {
+            match a {
+                Action::Send(p @ Packet::ImageChunk { .. }, to) => resend.push((p, to)),
+                Action::Send(p, to) => {
+                    let _ = self.send(&p, to);
+                }
+                Action::Received { from, data } => {
+                    let _ = self.events.send(NetEvent::Image { from, data });
+                }
+                Action::Finished { id, ok } => {
+                    let _ = self.events.send(NetEvent::ImageSent { id, ok });
+                }
+            }
+        }
+        if let Some(&(_, to)) = resend.first() {
+            self.send_paced(resend.into_iter().map(|(p, _)| p), to);
+        }
+    }
+
+    /// Updates the call peer to the address the peer actually sends from.
+    fn follow_peer(&self, from: SocketAddr) {
+        let mut c = self.call.lock().unwrap();
+        c.1 = Instant::now();
+        if let CallState::Active(p) = &mut c.0 {
+            *p = from;
+        }
+    }
+
     fn set_active(&self, on: bool) {
         self.shared.jitter.lock().unwrap().reset();
         self.shared.in_call.store(on, Ordering::Relaxed);
@@ -277,12 +374,14 @@ impl Inner {
 
     fn activate(&self, peer: SocketAddr) {
         *self.call.lock().unwrap() = (CallState::Active(peer), Instant::now());
+        self.call_gen.fetch_add(1, Ordering::Relaxed);
         self.set_active(true);
         let _ = self.events.send(NetEvent::CallStarted(peer));
     }
 
     fn handle(&self, pkt: Packet, from: SocketAddr) {
         let state = self.call.lock().unwrap().0.clone();
+        let is_peer = state.peer().is_some_and(|p| same_peer(p, from));
         match pkt {
             Packet::Text { from: name, text } => {
                 let _ = self.events.send(NetEvent::Message { from, name, text });
@@ -294,47 +393,68 @@ impl Inner {
                     let _ = self.events.send(NetEvent::Invite { from, name });
                 }
                 // Both sides invited each other at the same time: connect.
-                CallState::Outgoing(p) if p == from => {
+                CallState::Outgoing(_) if is_peer => {
                     let _ = self.send(&Packet::Accept, from);
                     self.activate(from);
                 }
                 // Our Accept was lost; resend it.
-                CallState::Active(p) if p == from => {
+                CallState::Active(_) if is_peer => {
                     let _ = self.send(&Packet::Accept, from);
+                    self.follow_peer(from);
                 }
+                // A repeated invite while ringing.
+                CallState::Incoming(..) if is_peer => {}
                 // Busy with someone else.
                 _ => {
                     let _ = self.send(&Packet::Decline, from);
                 }
             },
-            Packet::Accept => {
-                if state == CallState::Outgoing(from) {
-                    self.activate(from);
-                }
-            }
+            Packet::Accept => match state {
+                CallState::Outgoing(_) if is_peer => self.activate(from),
+                CallState::Active(_) if is_peer => self.follow_peer(from),
+                _ => {}
+            },
             Packet::Decline => {
-                if state == CallState::Outgoing(from) {
+                if matches!(state, CallState::Outgoing(_)) && is_peer {
                     self.end_call(from, EndReason::Declined);
                 }
             }
-            Packet::Hangup => match state {
-                CallState::Active(p) | CallState::Outgoing(p) | CallState::Incoming(p, _)
-                    if p == from =>
-                {
+            Packet::Hangup => {
+                if is_peer {
                     self.end_call(from, EndReason::RemoteHangup);
                 }
-                _ => {}
-            },
+            }
             Packet::Keepalive => {
-                if state == CallState::Active(from) {
-                    self.call.lock().unwrap().1 = Instant::now();
+                if matches!(state, CallState::Active(_)) && is_peer {
+                    self.follow_peer(from);
                 }
             }
             Packet::Voice { seq, samples } => {
-                if state == CallState::Active(from) {
-                    self.call.lock().unwrap().1 = Instant::now();
+                if matches!(state, CallState::Active(_)) && is_peer {
+                    self.follow_peer(from);
+                    self.shared.frames_received.fetch_add(1, Ordering::Relaxed);
                     self.shared.jitter.lock().unwrap().push(seq, samples);
                 }
+            }
+            p @ Packet::ImageChunk { .. } => {
+                let actions = self
+                    .transfers
+                    .lock()
+                    .unwrap()
+                    .on_chunk(from, p, Instant::now());
+                self.run_actions(actions);
+            }
+            Packet::ImageAck { id } => {
+                let action = self.transfers.lock().unwrap().on_ack(from, id);
+                self.run_actions(action.into_iter().collect());
+            }
+            Packet::ImageNack { id, missing } => {
+                let actions =
+                    self.transfers
+                        .lock()
+                        .unwrap()
+                        .on_nack(from, id, &missing, Instant::now());
+                self.run_actions(actions);
             }
         }
     }
@@ -377,12 +497,14 @@ fn recv_loop(inner: Arc<Inner>) {
             inner.handle(pkt, from);
         }
         inner.tick(&mut last_keepalive);
+        let actions = inner.transfers.lock().unwrap().tick(Instant::now());
+        inner.run_actions(actions);
     }
 }
 
 fn voice_loop(inner: Arc<Inner>, voice_rx: Receiver<Vec<i16>>) {
     let mut seq: u32 = 0;
-    let mut current_peer = None;
+    let mut current_call = None;
     while !inner.stop.load(Ordering::Relaxed) {
         let Ok(samples) = voice_rx.recv_timeout(Duration::from_millis(200)) else {
             continue;
@@ -391,11 +513,17 @@ fn voice_loop(inner: Arc<Inner>, voice_rx: Receiver<Vec<i16>>) {
             CallState::Active(p) => p,
             _ => continue,
         };
-        if current_peer != Some(peer) {
-            current_peer = Some(peer);
+        // Restart the sequence per call, not per address: the peer address
+        // may change during a call (NAT rebinding), and a reset `seq` would
+        // make the receiver drop every frame as "late".
+        let call = inner.call_gen.load(Ordering::Relaxed);
+        if current_call != Some(call) {
+            current_call = Some(call);
             seq = 0;
         }
-        let _ = inner.send(&Packet::Voice { seq, samples }, peer);
+        if inner.send(&Packet::Voice { seq, samples }, peer).is_ok() {
+            inner.shared.frames_sent.fetch_add(1, Ordering::Relaxed);
+        }
         seq = seq.wrapping_add(1);
     }
 }
@@ -479,5 +607,88 @@ mod tests {
         // `b` does not list `a` as a friend.
         a.send_message(addr(&b), "spam").unwrap();
         assert!(b_ev.recv_timeout(Duration::from_millis(400)).is_err());
+    }
+
+    /// Forwards datagrams arriving at the returned address to `target`,
+    /// sending them from a different port: what a port-rewriting NAT or VPN
+    /// does to the path `b -> a`.
+    fn port_rewriting_relay(target: SocketAddr) -> SocketAddr {
+        let inbound = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let outbound = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = inbound.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            while let Ok((n, _)) = inbound.recv_from(&mut buf) {
+                let _ = outbound.send_to(&buf[..n], target);
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn voice_survives_port_rewriting() {
+        let t = Duration::from_secs(2);
+        let (a, a_ev, a_sh, _a_voice) = node("alice");
+        let (b, b_ev, _b_sh, b_voice) = node("bob");
+        // `b` reaches `a` only through the relay, so `a` sees `b` from a port
+        // that differs from the one `a` dials.
+        let relay = port_rewriting_relay(addr(&a));
+        a.set_allowed([addr(&b)]);
+        b.set_allowed([relay]);
+
+        a.start_call(addr(&b)).unwrap();
+        let NetEvent::Invite { .. } = b_ev.recv_timeout(t).unwrap() else {
+            panic!()
+        };
+        // `b` answers to where the invite came from (a's real port), but its
+        // replies to `a` go through the relay.
+        b.accept_call().unwrap();
+        assert!(matches!(
+            b_ev.recv_timeout(t).unwrap(),
+            NetEvent::CallStarted(_)
+        ));
+        assert!(matches!(
+            a_ev.recv_timeout(t).unwrap(),
+            NetEvent::CallStarted(_)
+        ));
+
+        let CallState::Active(peer_b) = b.call_state() else {
+            panic!()
+        };
+        assert_eq!(peer_b, addr(&a));
+        // Re-point b's peer at the relay, as if a's packets arrived via NAT.
+        b.inner.follow_peer(relay);
+
+        for _ in 0..3 {
+            b_voice.send(vec![7; crate::dsp::FRAME_SAMPLES]).unwrap();
+        }
+        let deadline = Instant::now() + t;
+        while a_sh.frames_received.load(Ordering::Relaxed) == 0 {
+            assert!(
+                Instant::now() < deadline,
+                "voice dropped after port rewrite"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(matches!(a.call_state(), CallState::Active(_)));
+    }
+
+    #[test]
+    fn image_roundtrip() {
+        let t = Duration::from_secs(5);
+        let (a, a_ev, _, _) = node("alice");
+        let (b, b_ev, _, _) = node("bob");
+        a.set_allowed([addr(&b)]);
+        b.set_allowed([addr(&a)]);
+        let image: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
+        let id = a.send_image(addr(&b), image.clone()).unwrap();
+        let NetEvent::Image { data, .. } = b_ev.recv_timeout(t).unwrap() else {
+            panic!()
+        };
+        assert_eq!(data, image);
+        assert_eq!(
+            a_ev.recv_timeout(t).unwrap(),
+            NetEvent::ImageSent { id, ok: true }
+        );
     }
 }

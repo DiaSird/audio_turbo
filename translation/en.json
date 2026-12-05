@@ -122,5 +122,21 @@
   "error.retry": "Retry",
   "error.call_failed": "Could not start the voice chat: {error}",
   "error.send_failed": "Message not sent: {error}",
-  "error.save_failed": "Could not save settings: {error}"
+  "error.save_failed": "Could not save settings: {error}",
+
+  "chat.attach_image": "Send an image (you can also paste with Ctrl+V or drop a file)",
+  "chat.image_files": "Images",
+  "chat.drop_image": "Drop to send the image",
+  "image.save": "Save Image…",
+  "image.close": "Close",
+  "image.sending": "Sending…",
+  "image.failed": "Not delivered",
+  "error.image_failed": "Image could not be processed: {error}",
+  "error.not_an_image": "Only image files (PNG, JPEG, GIF, WebP, BMP) can be sent.",
+  "voice.packets": "Voice packets: {sent} sent / {received} received",
+  "voice.packets_hint": "If \"received\" stays at 0, your friend's voice is not reaching you: check the firewall on this PC and that your friend has you in their friend list with the right address.",
+  "interface.link_previews": "Show Link Previews",
+  "interface.link_previews_desc": "Loads the title and image of links in messages. The linked site can see your IP address.",
+  "link.open": "Open in Browser",
+  "link.copy": "Copy Link"
 }

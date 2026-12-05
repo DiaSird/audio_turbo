@@ -14,6 +14,10 @@ same headset without fighting over the devices.
   Push-to-Mute) with a global hotkey, voice transmission threshold and advanced
   options.
 - Every setting takes effect **in real time** while you drag a slider.
+- **Images** in chat: paste with **Ctrl+V**, drop a file onto the window or
+  use the image button. Click an image to view it full size or save it.
+- **Links** are clickable and open in your default browser. Pages get a
+  preview card (title, description, image); links to images show the image.
 - English UI by default, Japanese available. Translations live in
   [`translation/`](translation).
 - Usable as a **library** without the GUI.
@@ -41,9 +45,26 @@ network. Allow at least private networks, otherwise friends cannot reach you.
    ignored.
 3. Click a friend to open a chat tab, type a message and press **Enter**
    (**Shift+Enter** inserts a new line).
-4. Click **Start Voice Chat**. Your friend gets an invite and can accept or
+4. To send an image, press **Ctrl+V** with an image on the clipboard, drop an
+   image file onto the window, or click the image button next to **Send**.
+5. Click **Start Voice Chat**. Your friend gets an invite and can accept or
    decline. The active voice chat is docked at the bottom of the friends list,
    with level meters, a mute button and **Leave Voice Chat**.
+
+### No voice although chat works?
+
+The voice chat panel shows how many voice packets were sent and received.
+
+- **received stays at 0**: your friend's voice does not reach you. Check the
+  Windows Firewall rule for `audio_turbo.exe` on *this* PC (allow the network
+  type your VPN adapter uses — VPN adapters are often classified as *Public*),
+  and that your friend has your current address in their friend list.
+- **sent stays at 0**: your microphone is not transmitting. Check the voice
+  transmission type (push-to-talk needs a key), the mute state and the
+  threshold in *Settings › Voice*.
+
+Peers are matched by IP address, and a call follows the UDP source port the
+peer actually uses, so VPNs and NATs that rewrite ports are supported.
 
 ### Why a VPN?
 
@@ -63,6 +84,10 @@ avoids opening ports on your router.
 | Play a sound when the microphone is toggled | Short high/low beep. |
 | Voice Transmission Threshold | *Off*, *Medium* (-45 dBFS), *High* (-30 dBFS) or *Custom*. The meter shows the threshold as a white marker. |
 | Advanced Options | Custom threshold, threshold hold time and receive (jitter) buffer size. |
+
+**Settings › Interface › Show Link Previews** turns off fetching link
+previews. Fetching a preview contacts the linked site, which can see your IP
+address.
 
 ## Using it together with meeting software
 
@@ -95,9 +120,12 @@ engine.start_call(alice)?;
 settings.output_gain = 1.5;
 engine.apply(&settings);
 
+engine.send_image(alice, std::fs::read("photo.jpg")?)?;
+
 for event in events.iter() {
     match event {
         NetEvent::Message { name, text, .. } => println!("{name}: {text}"),
+        NetEvent::Image { data, .. } => std::fs::write("received.img", data)?,
         NetEvent::Invite { .. } => engine.accept_call()?,
         other => println!("{other:?}"),
     }
@@ -136,11 +164,13 @@ src/
 ├── dsp.rs        resampler, level meter, noise gate, beep
 ├── jitter.rs     jitter buffer for received voice
 ├── net.rs        UDP messaging and call signalling
+├── transfer.rs   reliable image transfer (chunks + NACK retransmission)
 ├── protocol.rs   packet format
 ├── hotkey.rs     global hotkey polling
 ├── settings.rs   persisted settings
 ├── main.rs       GUI entry point (feature `gui`)
-└── ui/           egui front end (Steam-like theme, i18n)
+└── ui/           egui front end (Steam-like theme, i18n, images, links)
+build.rs          renders assets/icon.svg into the exe icon and window icon
 ```
 
 - Audio is captured at the device rate, down-mixed to mono and resampled to
@@ -148,6 +178,22 @@ src/
   direction).
 - The `cpal` callbacks only touch lock-free ring buffers and atomics.
 - Devices are polled every 1.5 s; broken streams are reopened automatically.
+- Images (up to 4 MiB; larger ones are downscaled and re-encoded) are split
+  into 1 KiB chunks. The receiver requests missing chunks, so transfers
+  survive packet loss.
+
+## Icon
+
+`assets/icon.svg` is the only source of the application icon. `build.rs`
+renders it with `resvg` into a multi-size `.ico` that `winresource` embeds
+into `audio_turbo.exe`, and into the RGBA window icon shown in the title bar
+and taskbar.
+
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`) runs clippy, the tests and a
+release build on Windows, and uploads `audio_turbo.exe` as the
+`audio_turbo-windows-x64` artifact.
 
 ## Limitations
 

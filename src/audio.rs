@@ -138,8 +138,10 @@ pub struct Shared {
     pub in_call: AtomicBool,
     /// Voice is currently being transmitted (for UI indicators).
     pub transmitting: AtomicBool,
-    /// Number of voice frames sent (statistics).
+    /// Voice packets sent to the peer (statistics).
     pub frames_sent: AtomicU64,
+    /// Voice packets received from the peer (statistics).
+    pub frames_received: AtomicU64,
     /// Detected devices.
     pub devices: Mutex<DeviceList>,
     /// Global hotkey state.
@@ -166,6 +168,7 @@ impl Shared {
             in_call: AtomicBool::new(false),
             transmitting: AtomicBool::new(false),
             frames_sent: AtomicU64::new(0),
+            frames_received: AtomicU64::new(0),
             devices: Mutex::new(DeviceList::default()),
             hotkey,
             jitter: Mutex::new(JitterBuffer::new(3)),
@@ -577,9 +580,7 @@ impl AudioThread {
                     .iter()
                     .map(|&s| (s * i16::MAX as f32) as i16)
                     .collect();
-                if self.voice_tx.try_send(pcm).is_ok() {
-                    sh.frames_sent.fetch_add(1, Ordering::Relaxed);
-                }
+                let _ = self.voice_tx.try_send(pcm);
             }
             if mic_test {
                 // Mic test: play back our own (gated) voice.

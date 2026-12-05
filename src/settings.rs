@@ -110,6 +110,9 @@ pub struct Settings {
     pub listen_port: u16,
     /// Friend list.
     pub friends: Vec<Friend>,
+    /// Fetch previews for links in chat messages. Fetching contacts the linked
+    /// site, which can see your IP address.
+    pub link_previews: bool,
 }
 
 impl Default for Settings {
@@ -131,6 +134,7 @@ impl Default for Settings {
             jitter_ms: 60,
             listen_port: DEFAULT_PORT,
             friends: Vec::new(),
+            link_previews: true,
         }
     }
 }
