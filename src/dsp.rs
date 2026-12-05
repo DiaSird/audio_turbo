@@ -63,11 +63,19 @@ impl Resampler {
     pub fn new(in_rate: u32, out_rate: u32) -> Self {
         let lp = if out_rate < in_rate {
             let fc = out_rate as f32 * 0.42;
-            BUTTERWORTH8_Q.iter().map(|&q| Biquad::lowpass(in_rate as f32, fc, q)).collect()
+            BUTTERWORTH8_Q
+                .iter()
+                .map(|&q| Biquad::lowpass(in_rate as f32, fc, q))
+                .collect()
         } else {
             Vec::new()
         };
-        Self { step: in_rate as f64 / out_rate as f64, t: 0.0, prev: 0.0, lp }
+        Self {
+            step: in_rate as f64 / out_rate as f64,
+            t: 0.0,
+            prev: 0.0,
+            lp,
+        }
     }
 
     /// Converts `input` and appends the result to `out`. State carries over
@@ -91,7 +99,11 @@ pub fn rms_db(samples: &[f32]) -> f32 {
         return -100.0;
     }
     let ms = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
-    if ms <= 1e-10 { -100.0 } else { (10.0 * ms.log10()).max(-100.0) }
+    if ms <= 1e-10 {
+        -100.0
+    } else {
+        (10.0 * ms.log10()).max(-100.0)
+    }
 }
 
 /// Noise gate with threshold and hold time, evaluated once per frame.
@@ -103,7 +115,13 @@ pub struct Gate {
 impl Gate {
     /// Returns whether the gate is open. A `threshold_db` of `None` disables
     /// the gate (always open).
-    pub fn update(&mut self, level_db: f32, threshold_db: Option<f32>, hold_ms: u32, frame_ms: u32) -> bool {
+    pub fn update(
+        &mut self,
+        level_db: f32,
+        threshold_db: Option<f32>,
+        hold_ms: u32,
+        frame_ms: u32,
+    ) -> bool {
         let Some(th) = threshold_db else {
             return true;
         };
@@ -142,7 +160,10 @@ impl Beep {
             }
             let t = self.pos as f32 / WIRE_RATE as f32;
             // 5 ms fade in/out to avoid clicks.
-            let fade = 80.0_f32.min(self.pos as f32).min((self.len - self.pos) as f32) / 80.0;
+            let fade = 80.0_f32
+                .min(self.pos as f32)
+                .min((self.len - self.pos) as f32)
+                / 80.0;
             *s += (2.0 * std::f32::consts::PI * self.freq * t).sin() * 0.15 * fade;
             self.pos += 1;
         }
@@ -161,7 +182,12 @@ mod tests {
 
     #[test]
     fn resampler_output_length_matches_ratio() {
-        for (inr, outr) in [(48_000, 16_000), (44_100, 16_000), (16_000, 48_000), (16_000, 44_100)] {
+        for (inr, outr) in [
+            (48_000, 16_000),
+            (44_100, 16_000),
+            (16_000, 48_000),
+            (16_000, 44_100),
+        ] {
             let mut r = Resampler::new(inr, outr);
             let mut out = Vec::new();
             let input = sine(inr, 440.0, inr as usize);
@@ -179,7 +205,11 @@ mod tests {
         let mut r = Resampler::new(48_000, 16_000);
         let mut out = Vec::new();
         r.process(&sine(48_000, 12_000.0, 48_000), &mut out);
-        assert!(rms_db(&out[1000..]) < -30.0, "alias level {}", rms_db(&out[1000..]));
+        assert!(
+            rms_db(&out[1000..]) < -30.0,
+            "alias level {}",
+            rms_db(&out[1000..])
+        );
         // 1 kHz passes.
         let mut r = Resampler::new(48_000, 16_000);
         let mut out = Vec::new();

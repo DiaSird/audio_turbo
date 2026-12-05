@@ -1,4 +1,5 @@
-//! 外部から使うためのファサード。GUI もこの API だけを使う。
+//! Public facade of the library. The bundled GUI uses nothing but this API, so
+//! any other front end (or a meeting tool embedding voice chat) can do the same.
 
 use crate::audio::{self, AudioCmd, DeviceList, Shared};
 use crate::hotkey::{self, HotkeyState};
@@ -9,17 +10,29 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// Running voice / messaging engine.
+///
+/// Dropping the engine hangs up any call and stops all background threads.
 pub struct Engine {
     shared: Arc<Shared>,
     audio_cmd: Sender<AudioCmd>,
     net: Net,
     stop: Arc<AtomicBool>,
     applied: Option<Settings>,
+    hotkey_seen: u32,
 }
 
 impl Engine {
-    /// オーディオ・ネットワーク・ホットキーの各スレッドを起動。
-    /// 戻り値の Receiver でメッセージ・着信などのイベントを受け取る。
+    /// Starts the audio, network and hotkey threads.
+    ///
+    /// Returns the engine and a receiver for [`NetEvent`]s (messages, invites,
+    /// call state changes).
+    ///
+    /// # Errors
+    ///
+    /// Fails when the UDP port in [`Settings::listen_port`] cannot be bound.
+    /// Audio device problems are not fatal; they are reported through
+    /// [`DeviceList::last_error`] and retried automatically.
     pub fn start(settings: &Settings) -> anyhow::Result<(Self, Receiver<NetEvent>)> {
         let stop = Arc::new(AtomicBool::new(false));
         let hk = Arc::new(HotkeyState::default());
@@ -28,17 +41,39 @@ impl Engine {
 
         let (voice_tx, voice_rx) = crossbeam_channel::bounded(50);
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
-        let net = Net::start(settings.listen_port, shared.clone(), voice_rx, ev_tx, stop.clone())?;
+        let net = Net::start(
+            settings.listen_port,
+            shared.clone(),
+            voice_rx,
+            ev_tx,
+            stop.clone(),
+        )?;
 
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
-        audio::spawn(shared.clone(), cmd_rx, voice_tx, settings.input_device.clone(), settings.output_device.clone());
+        audio::spawn(
+            shared.clone(),
+            cmd_rx,
+            voice_tx,
+            settings.input_device.clone(),
+            settings.output_device.clone(),
+        );
 
-        let mut engine = Self { shared, audio_cmd: cmd_tx, net, stop, applied: None };
+        let mut engine = Self {
+            shared,
+            audio_cmd: cmd_tx,
+            net,
+            stop,
+            applied: None,
+            hotkey_seen: 0,
+        };
         engine.apply(settings);
         Ok((engine, ev_rx))
     }
 
-    /// 設定を即時反映（差分のみ）。毎フレーム呼んでも軽量。
+    /// Applies settings immediately. Only the fields that changed since the
+    /// previous call are pushed, so calling this every UI frame is cheap.
+    ///
+    /// [`Settings::listen_port`] is only read by [`Engine::start`].
     pub fn apply(&mut self, s: &Settings) {
         if self.applied.as_ref() == Some(s) {
             return;
@@ -55,83 +90,101 @@ impl Engine {
             TransmitMode::OpenMic => s.mute_toggle_key,
             _ => s.ptt_key,
         };
-        sh.hotkey.watch_key.store(key.unwrap_or(0), Ordering::Relaxed);
+        sh.hotkey
+            .watch_key
+            .store(key.unwrap_or(0), Ordering::Relaxed);
 
         let prev = self.applied.as_ref();
-        if prev.map(|p| &p.input_device) != Some(&s.input_device) && prev.is_some() {
-            let _ = self.audio_cmd.send(AudioCmd::SetInputDevice(s.input_device.clone()));
-        }
-        if prev.map(|p| &p.output_device) != Some(&s.output_device) && prev.is_some() {
-            let _ = self.audio_cmd.send(AudioCmd::SetOutputDevice(s.output_device.clone()));
+        if let Some(p) = prev {
+            if p.input_device != s.input_device {
+                let _ = self
+                    .audio_cmd
+                    .send(AudioCmd::SetInputDevice(s.input_device.clone()));
+            }
+            if p.output_device != s.output_device {
+                let _ = self
+                    .audio_cmd
+                    .send(AudioCmd::SetOutputDevice(s.output_device.clone()));
+            }
         }
         if prev.map(|p| (&p.friends, &p.display_name)) != Some((&s.friends, &s.display_name)) {
             self.net.set_display_name(&s.display_name);
-            self.net.set_allowed(s.friends.iter().filter_map(|f| net::resolve(&f.addr).ok()));
+            self.net
+                .set_allowed(s.friends.iter().filter_map(|f| net::resolve(&f.addr).ok()));
         }
         self.applied = Some(s.clone());
     }
 
+    /// Detected devices and the currently opened ones.
     pub fn devices(&self) -> DeviceList {
         self.shared.devices.lock().unwrap().clone()
     }
 
+    /// Microphone level after gain, in dBFS (-100 = silence).
     pub fn mic_level_db(&self) -> f32 {
         self.shared.mic_level_db.load()
     }
 
+    /// Received voice level, in dBFS (-100 = silence).
     pub fn remote_level_db(&self) -> f32 {
         self.shared.remote_level_db.load()
     }
 
+    /// Whether voice is being transmitted right now (in a call or mic test).
     pub fn is_transmitting(&self) -> bool {
         self.shared.transmitting.load(Ordering::Relaxed)
     }
 
+    /// Starts or stops the microphone test (your voice is played back locally).
     pub fn set_mic_test(&self, on: bool) {
         self.shared.mic_test.store(on, Ordering::Relaxed);
     }
 
+    /// Whether the microphone test is running.
     pub fn mic_test(&self) -> bool {
         self.shared.mic_test.load(Ordering::Relaxed)
     }
 
-    /// オープンマイク時のミュート（ホットキー押下でもトグル）。
+    /// Mute state in open-mic mode.
     pub fn is_muted(&self) -> bool {
         self.shared.muted.load(Ordering::Relaxed)
     }
 
+    /// Sets the mute state used in open-mic mode.
     pub fn set_muted(&self, m: bool) {
         self.shared.muted.store(m, Ordering::Relaxed);
     }
 
-    /// ホットキー押下回数を消費し、オープンマイク時はミュートをトグル。
-    /// UI のフレーム毎に呼ぶ。
-    pub fn poll_hotkey(&self, last_count: &mut u32) {
+    /// Consumes hotkey presses and toggles mute in open-mic mode.
+    ///
+    /// Call this regularly (e.g. once per UI frame).
+    pub fn poll_hotkey(&mut self) {
         let c = self.shared.hotkey.press_count.load(Ordering::Relaxed);
-        if c != *last_count {
-            let presses = c.wrapping_sub(*last_count);
-            *last_count = c;
+        if c != self.hotkey_seen {
+            let presses = c.wrapping_sub(self.hotkey_seen);
+            self.hotkey_seen = c;
             if self.shared.transmit_mode() == TransmitMode::OpenMic && presses % 2 == 1 {
                 self.set_muted(!self.is_muted());
             }
         }
     }
 
-    pub fn hotkey_count(&self) -> u32 {
-        self.shared.hotkey.press_count.load(Ordering::Relaxed)
-    }
-
-    /// キー割当を開始。結果は `poll_captured_key` で取得。
+    /// Starts waiting for a key press to bind; read the result with
+    /// [`Engine::poll_captured_key`].
     pub fn begin_key_capture(&self) {
         self.shared.hotkey.captured.store(0, Ordering::Relaxed);
         self.shared.hotkey.capturing.store(true, Ordering::Relaxed);
     }
 
+    /// Whether key capture is in progress.
     pub fn is_capturing_key(&self) -> bool {
         self.shared.hotkey.capturing.load(Ordering::Relaxed)
     }
 
-    /// Some(Some(vk)) = 割当, Some(None) = Esc でキャンセル, None = 未入力
+    /// Result of key capture.
+    ///
+    /// `Some(Some(vk))` = key bound, `Some(None)` = cancelled with Esc,
+    /// `None` = still waiting (or no capture running).
     pub fn poll_captured_key(&self) -> Option<Option<u32>> {
         match self.shared.hotkey.captured.swap(0, Ordering::Relaxed) {
             0 => None,
@@ -140,26 +193,32 @@ impl Engine {
         }
     }
 
+    /// UDP port actually bound.
     pub fn local_port(&self) -> Option<u16> {
         self.net.local_port()
     }
 
+    /// Current call state.
     pub fn call_state(&self) -> CallState {
         self.net.call_state()
     }
 
+    /// Sends a chat message. `to` must also have us in their friend list.
     pub fn send_message(&self, to: SocketAddr, text: &str) -> anyhow::Result<()> {
         self.net.send_message(to, text)
     }
 
+    /// Starts a voice chat (sends an invite).
     pub fn start_call(&self, to: SocketAddr) -> anyhow::Result<()> {
         self.net.start_call(to)
     }
 
+    /// Accepts the pending incoming invite.
     pub fn accept_call(&self) -> anyhow::Result<()> {
         self.net.accept_call()
     }
 
+    /// Cancels, declines or ends the current call.
     pub fn hangup(&self) {
         self.net.hangup()
     }

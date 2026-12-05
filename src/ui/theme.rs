@@ -1,4 +1,4 @@
-//! Steam クライアント風のダークテーマ。
+//! Dark theme modelled after the Steam client.
 
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke};
 
@@ -20,6 +20,7 @@ pub const RED: Color32 = Color32::from_rgb(0xd9, 0x4f, 0x4f);
 pub const TEXT: Color32 = Color32::from_rgb(0xdc, 0xde, 0xdf);
 pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8b, 0x92, 0x9a);
 
+/// Installs fonts, colors and spacing.
 pub fn apply(ctx: &egui::Context) {
     install_japanese_font(ctx);
     let mut v = egui::Visuals::dark();
@@ -62,7 +63,8 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// 既定フォントには日本語が無いので Windows のシステムフォントを先頭に入れる。
+/// The bundled egui fonts have no CJK glyphs, so a Windows system font is
+/// appended as a fallback (Latin text keeps the default font).
 fn install_japanese_font(ctx: &egui::Context) {
     let dir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let candidates = ["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc", "YuGothR.ttc"];
@@ -73,9 +75,12 @@ fn install_japanese_font(ctx: &egui::Context) {
         return;
     };
     let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert("jp".into(), std::sync::Arc::new(FontData::from_owned(bytes)));
+    fonts.font_data.insert(
+        "jp".into(),
+        std::sync::Arc::new(FontData::from_owned(bytes)),
+    );
     for fam in [FontFamily::Proportional, FontFamily::Monospace] {
-        fonts.families.entry(fam).or_default().insert(0, "jp".into());
+        fonts.families.entry(fam).or_default().push("jp".into());
     }
     ctx.set_fonts(fonts);
 }

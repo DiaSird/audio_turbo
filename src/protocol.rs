@@ -1,29 +1,51 @@
-//! UDP パケット形式。
+//! Wire format of the UDP packets.
 //!
-//! `[magic "AT" 2B][version 1B][type 1B][payload...]`
-//! 1 パケットは最大 ~700B（VPN の MTU 1280 でも断片化しない）。
+//! ```text
+//! [magic "AT" 2B][version 1B][type 1B][payload ...]
+//! ```
+//!
+//! Every packet is at most ~1.1 kB, so it is not fragmented even on VPN links
+//! with an MTU of 1280 bytes.
 
 use crate::dsp::FRAME_SAMPLES;
 
 const MAGIC: [u8; 2] = *b"AT";
 const VERSION: u8 = 1;
-/// テキストメッセージの最大バイト数
+/// Maximum length of a chat message in bytes (longer text is truncated).
 pub const MAX_TEXT: usize = 1000;
+/// Maximum length of a display name in bytes.
 pub const MAX_NAME: usize = 64;
 
+/// A decoded packet.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Packet {
-    /// チャットメッセージ（送信者名付き）
-    Text { from: String, text: String },
-    /// ボイスチャット招待
-    Invite { from: String },
+    /// Chat message with the sender's display name.
+    Text {
+        /// Sender display name.
+        from: String,
+        /// Message body.
+        text: String,
+    },
+    /// Voice chat invitation.
+    Invite {
+        /// Caller display name.
+        from: String,
+    },
+    /// Invitation accepted.
     Accept,
+    /// Invitation declined (or callee busy).
     Decline,
+    /// Call ended or invitation cancelled.
     Hangup,
-    /// 通話中の生存確認
+    /// Liveness probe during a call.
     Keepalive,
-    /// 16kHz モノラル i16 の 20ms フレーム
-    Voice { seq: u32, samples: Vec<i16> },
+    /// 20 ms of 16 kHz mono PCM.
+    Voice {
+        /// Frame sequence number (restarts at 0 for each call).
+        seq: u32,
+        /// Exactly [`FRAME_SAMPLES`] samples.
+        samples: Vec<i16>,
+    },
 }
 
 impl Packet {
@@ -39,6 +61,7 @@ impl Packet {
         }
     }
 
+    /// Serializes the packet.
     pub fn encode(&self) -> Vec<u8> {
         let mut b = Vec::with_capacity(16 + FRAME_SAMPLES * 2);
         b.extend_from_slice(&MAGIC);
@@ -51,7 +74,9 @@ impl Packet {
                 b.extend_from_slice(from.as_bytes());
                 b.extend_from_slice(truncate_utf8(text, MAX_TEXT).as_bytes());
             }
-            Packet::Invite { from } => b.extend_from_slice(truncate_utf8(from, MAX_NAME).as_bytes()),
+            Packet::Invite { from } => {
+                b.extend_from_slice(truncate_utf8(from, MAX_NAME).as_bytes())
+            }
             Packet::Accept | Packet::Decline | Packet::Hangup | Packet::Keepalive => {}
             Packet::Voice { seq, samples } => {
                 b.extend_from_slice(&seq.to_le_bytes());
@@ -63,6 +88,7 @@ impl Packet {
         b
     }
 
+    /// Parses a datagram. Returns `None` for foreign or malformed data.
     pub fn decode(buf: &[u8]) -> Option<Packet> {
         if buf.len() < 4 || buf[0..2] != MAGIC || buf[2] != VERSION {
             return None;
@@ -79,7 +105,9 @@ impl Packet {
                     text: String::from_utf8(p[1 + n..].to_vec()).ok()?,
                 }
             }
-            2 if p.len() <= MAX_NAME => Packet::Invite { from: String::from_utf8(p.to_vec()).ok()? },
+            2 if p.len() <= MAX_NAME => Packet::Invite {
+                from: String::from_utf8(p.to_vec()).ok()?,
+            },
             3 => Packet::Accept,
             4 => Packet::Decline,
             5 => Packet::Hangup,
@@ -90,8 +118,10 @@ impl Packet {
                 }
                 let seq = u32::from_le_bytes(p[0..4].try_into().ok()?);
                 let samples = p[4..]
-                    .chunks_exact(2)
-                    .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&c| i16::from_le_bytes(c))
                     .collect();
                 Packet::Voice { seq, samples }
             }
@@ -100,6 +130,7 @@ impl Packet {
     }
 }
 
+/// Truncates `s` to at most `max` bytes on a character boundary.
 fn truncate_utf8(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -118,13 +149,19 @@ mod tests {
     #[test]
     fn roundtrip_all() {
         let pkts = [
-            Packet::Text { from: "太郎".into(), text: "こんにちは".into() },
+            Packet::Text {
+                from: "太郎".into(),
+                text: "こんにちは".into(),
+            },
             Packet::Invite { from: "bob".into() },
             Packet::Accept,
             Packet::Decline,
             Packet::Hangup,
             Packet::Keepalive,
-            Packet::Voice { seq: 42, samples: (0..FRAME_SAMPLES as i16).collect() },
+            Packet::Voice {
+                seq: 42,
+                samples: (0..FRAME_SAMPLES as i16).collect(),
+            },
         ];
         for p in pkts {
             assert_eq!(Packet::decode(&p.encode()), Some(p));
@@ -133,7 +170,10 @@ mod tests {
 
     #[test]
     fn voice_packet_fits_vpn_mtu() {
-        let p = Packet::Voice { seq: 0, samples: vec![0; FRAME_SAMPLES] };
+        let p = Packet::Voice {
+            seq: 0,
+            samples: vec![0; FRAME_SAMPLES],
+        };
         assert!(p.encode().len() + 28 < 1200);
     }
 
@@ -142,9 +182,13 @@ mod tests {
         assert_eq!(Packet::decode(b"XX\x01\x01abc"), None);
         assert_eq!(Packet::decode(b"AT\x01\x07short"), None);
         let long = "あ".repeat(1000);
-        let Some(Packet::Text { text, .. }) =
-            Packet::decode(&Packet::Text { from: "a".into(), text: long }.encode())
-        else {
+        let Some(Packet::Text { text, .. }) = Packet::decode(
+            &Packet::Text {
+                from: "a".into(),
+                text: long,
+            }
+            .encode(),
+        ) else {
             panic!()
         };
         assert!(text.len() <= MAX_TEXT);

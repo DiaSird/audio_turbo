@@ -1,69 +1,122 @@
-//! ユーザー設定（%APPDATA%\audio_turbo\settings.json に保存）。
+//! User settings, persisted as JSON in `%APPDATA%\audio_turbo\settings.json`.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// ボイス伝達タイプ（Steam と同じ 3 種）。
+/// Default UDP port.
+pub const DEFAULT_PORT: u16 = 47015;
+
+/// Voice transmission type (the same three choices as Steam).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum TransmitMode {
-    /// マイクを開く（常時送信。ホットキーでミュート切替）
+    /// Always transmit; the hotkey toggles mute.
     #[default]
     OpenMic,
-    /// プッシュトゥトーク（キー押下中のみ送信）
+    /// Transmit only while the hotkey is held.
     PushToTalk,
-    /// プッシュトゥミュート（キー押下中のみミュート）
+    /// Transmit unless the hotkey is held.
     PushToMute,
 }
 
-/// 音声伝達しきい値。
+/// Voice transmission threshold (noise gate).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Threshold {
+    /// Gate disabled.
     #[default]
     Off,
+    /// -45 dBFS.
     Medium,
+    /// -30 dBFS.
     High,
-    /// 詳細オプションで指定した dBFS 値を使う
+    /// [`Settings::custom_threshold_db`].
     Custom,
 }
 
+/// User interface language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Language {
+    /// English (default).
+    #[default]
+    #[serde(rename = "en")]
+    English,
+    /// Japanese.
+    #[serde(rename = "ja")]
+    Japanese,
+}
+
+impl Language {
+    /// All supported languages.
+    pub const ALL: [Language; 2] = [Language::English, Language::Japanese];
+
+    /// ISO 639-1 code, which is also the translation file name.
+    pub fn code(self) -> &'static str {
+        match self {
+            Language::English => "en",
+            Language::Japanese => "ja",
+        }
+    }
+
+    /// The language's own name.
+    pub fn native_name(self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::Japanese => "日本語",
+        }
+    }
+}
+
+/// A peer we accept packets from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Friend {
+    /// Display name chosen by the local user.
     pub name: String,
-    /// "IP:ポート" 形式（例: 100.64.0.2:47015）
+    /// `"ip"` or `"ip:port"`, e.g. `100.64.0.2` or `100.64.0.2:47015`.
     pub addr: String,
 }
 
+/// All user settings. Missing fields fall back to their defaults when loading.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Name shown to peers.
     pub display_name: String,
-    /// None = Windows の既定デバイスに追従
+    /// UI language.
+    pub language: Language,
+    /// Capture device id. `None` follows the Windows default device.
     pub input_device: Option<String>,
+    /// Render device id. `None` follows the Windows default device.
     pub output_device: Option<String>,
-    /// 線形ゲイン（1.0 = 100%）。範囲 0.0..=2.0
+    /// Linear microphone gain (1.0 = 100 %), range `0.0..=2.0`.
     pub input_gain: f32,
+    /// Linear playback gain (1.0 = 100 %), range `0.0..=2.0`.
     pub output_gain: f32,
+    /// Voice transmission type.
     pub mode: TransmitMode,
-    /// 仮想キーコード（VK_*）
+    /// Virtual-key code (`VK_*`) toggling mute in open-mic mode.
     pub mute_toggle_key: Option<u32>,
+    /// Virtual-key code (`VK_*`) for push-to-talk / push-to-mute.
     pub ptt_key: Option<u32>,
+    /// Play a beep when the microphone is toggled.
     pub beep_on_toggle: bool,
+    /// Voice transmission threshold.
     pub threshold: Threshold,
+    /// Threshold used by [`Threshold::Custom`], in dBFS.
     pub custom_threshold_db: f32,
-    /// しきい値を下回ってからゲートを閉じるまでの保持時間
+    /// How long the gate stays open after the level drops below the threshold.
     pub gate_hold_ms: u32,
-    /// 受信側ジッタバッファの事前充填量
+    /// Receive jitter buffer prefill.
     pub jitter_ms: u32,
+    /// Local UDP port. Changing it requires restarting the engine.
     pub listen_port: u16,
+    /// Friend list.
     pub friends: Vec<Friend>,
 }
-
-pub const DEFAULT_PORT: u16 = 47015;
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             display_name: std::env::var("USERNAME").unwrap_or_else(|_| "User".into()),
+            language: Language::English,
             input_device: None,
             output_device: None,
             input_gain: 1.0,
@@ -83,7 +136,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// しきい値（dBFS）。Off は None。
+    /// Effective gate threshold in dBFS, `None` when the gate is off.
     pub fn threshold_db(&self) -> Option<f32> {
         match self.threshold {
             Threshold::Off => None,
@@ -93,6 +146,7 @@ impl Settings {
         }
     }
 
+    /// `%APPDATA%\audio_turbo\settings.json`.
     pub fn default_path() -> PathBuf {
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
@@ -100,15 +154,17 @@ impl Settings {
         base.join("audio_turbo").join("settings.json")
     }
 
-    /// 読込失敗時は既定値。
-    pub fn load(path: &std::path::Path) -> Self {
+    /// Loads settings, falling back to defaults when the file is missing or
+    /// invalid.
+    pub fn load(path: &Path) -> Self {
         std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
 
-    pub fn save(&self, path: &std::path::Path) -> anyhow::Result<()> {
+    /// Saves settings atomically (write to a temporary file, then rename).
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -116,5 +172,25 @@ impl Settings {
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_roundtrip_and_partial_load() {
+        let s = Settings {
+            language: Language::Japanese,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#""language":"ja""#));
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+        // Unknown / missing fields fall back to defaults.
+        let partial: Settings = serde_json::from_str(r#"{"output_gain":1.5}"#).unwrap();
+        assert_eq!(partial.output_gain, 1.5);
+        assert_eq!(partial.language, Language::English);
     }
 }
