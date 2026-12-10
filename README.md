@@ -19,7 +19,7 @@ same headset without fighting over the devices.
 - **Links** are clickable and open in your default browser. Pages get a
   preview card (title, description, image); links to images show the image.
 - English UI by default, Japanese available. Translations live in
-  [`translation/`](translation).
+  [`crates/gui/translation/`](crates/gui/translation).
 - Usable as a **library** without the GUI.
 
 ## Building
@@ -78,8 +78,10 @@ avoids opening ports on your router.
 | Setting | Description |
 |---|---|
 | Voice Input / Output Device | *Windows default device* follows the system default. A specific device can be chosen; if it is unplugged the default is used until it returns. Each device shows its detected type (Speakers, Headphones, Headset, Microphone). |
-| Microphone / Output Volume | 0–200 % in-app gain. The Windows volume mixer is never changed, so meeting apps are not affected. |
-| Test Microphone | Plays your own voice back (after gain and threshold). |
+| Microphone / Output Volume | 0–500 % in-app gain, followed by a limiter so loud settings do not clip. The Windows volume mixer is never changed, so meeting apps are not affected. |
+| Automatic Volume | Keeps speech at a constant loudness, on your microphone and on the voice you hear, even when the talker moves away from the microphone. On by default. |
+| Voice Enhancement | High-pass filter, neural noise suppression (RNNoise) and a presence boost that make cheap earphone microphones sound clear. On by default. |
+| Test Microphone | Plays your own voice back (after processing and threshold). |
 | Voice Transmission Type | *Open Mic* (optional mute toggle key), *Push-to-Talk* or *Push-to-Mute*. Hotkeys work while the window is in the background and do not swallow the key. |
 | Play a sound when the microphone is toggled | Short high/low beep. |
 | Voice Transmission Threshold | *Off*, *Medium* (-45 dBFS), *High* (-30 dBFS) or *Custom*. The meter shows the threshold as a white marker. |
@@ -98,15 +100,15 @@ inside audio_turbo only.
 
 ## Using it as a library
 
-Disable the default `gui` feature to drop the `eframe` dependency:
+Depend on the `audio_turbo_core` crate; it has no GUI dependencies:
 
 ```toml
 [dependencies]
-audio_turbo = { path = "../audio_turbo", default-features = false }
+audio_turbo_core = { path = "../audio_turbo/crates/core/engine" }
 ```
 
 ```rust,no_run
-use audio_turbo::{Engine, Friend, NetEvent, Settings, net::resolve};
+use audio_turbo_core::{Engine, Friend, NetEvent, Settings, net::resolve};
 
 let mut settings = Settings::default();
 settings.friends.push(Friend { name: "Alice".into(), addr: "100.64.0.2".into() });
@@ -140,7 +142,7 @@ Run `cargo doc --open` for the full API documentation.
 UI strings are flat JSON files keyed by identifier:
 
 ```text
-translation/
+crates/gui/translation/
 ├── en.json   English (default and fallback)
 └── ja.json   Japanese
 ```
@@ -149,50 +151,47 @@ The files are embedded into the executable. A `translation` folder placed next
 to the executable overrides the embedded copies, so wording can be adjusted
 without rebuilding. Placeholders are written as `{name}`.
 
-To add a language, add a variant to `Language` in `src/settings.rs`, a
-`translation/<code>.json` file and a line in `embedded()` in
-`src/ui/i18n.rs`. `cargo test` checks that every language has exactly the same
+To add a language, add a variant to `Language` in
+`crates/core/engine/src/settings.rs`, a `crates/gui/translation/<code>.json`
+file and a line in `embedded()` in `crates/gui/src/ui/i18n.rs`. `cargo test` checks that every language has exactly the same
 keys and that every key used by the UI exists.
 
 ## Architecture
 
 ```text
-src/
-├── lib.rs        crate docs and re-exports
-├── engine.rs     Engine: the public facade
-├── audio.rs      audio thread: device detection, capture, playback, mixing
-├── dsp.rs        resampler, level meter, noise gate, beep
-├── jitter.rs     jitter buffer for received voice
-├── net.rs        UDP messaging and call signalling
-├── transfer.rs   reliable image transfer (chunks + NACK retransmission)
-├── protocol.rs   packet format
-├── hotkey.rs     global hotkey polling
-├── settings.rs   persisted settings
-├── main.rs       GUI entry point (feature `gui`)
-└── ui/           egui front end (Steam-like theme, i18n, images, links)
-build.rs          renders assets/icon.svg into the exe icon and window icon
+crates/
+├── core/
+│   ├── dsp/        audio_turbo_dsp       filters, AGC, limiter, gate, resampler
+│   ├── protocol/   audio_turbo_protocol  packet codec, jitter buffer, image transfer
+│   ├── audio/      audio_turbo_audio     devices, audio thread, hotkeys
+│   ├── net/        audio_turbo_net       UDP socket, call signalling
+│   └── engine/     audio_turbo_core      Engine facade, settings, integration tests
+└── gui/            audio_turbo           egui front end, build.rs (icon)
 ```
 
 - Audio is captured at the device rate, down-mixed to mono and resampled to
-  16 kHz. 20 ms frames are sent as raw 16-bit PCM (about 260 kbit/s per
+  48 kHz. 10 ms frames are sent as raw 16-bit PCM (about 0.8 Mbit/s per
   direction).
-- The `cpal` callbacks only touch lock-free ring buffers and atomics.
+- The `cpal` callbacks only touch lock-free ring buffers.
 - Devices are polled every 1.5 s; broken streams are reopened automatically.
-- Images (up to 4 MiB; larger ones are downscaled and re-encoded) are split
-  into 1 KiB chunks. The receiver requests missing chunks, so transfers
-  survive packet loss.
+- No `unsafe` code anywhere (`unsafe_code = "forbid"`).
+
+The full specification, with diagrams, is in [`docs/`](docs/README.md):
+[architecture](docs/architecture.md), [audio pipeline](docs/audio-pipeline.md),
+[network protocol](docs/protocol.md) and [testing](docs/testing.md).
 
 ## Icon
 
-`assets/icon.svg` is the only source of the application icon. `build.rs`
+`crates/gui/assets/icon.svg` is the only source of the application icon. `build.rs`
 renders it with `resvg` into a multi-size `.ico` that `winresource` embeds
 into `audio_turbo.exe`, and into the RGBA window icon shown in the title bar
 and taskbar.
 
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs clippy, the tests and a
-release build on Windows, and uploads `audio_turbo.exe` as the
+GitHub Actions (`.github/workflows/ci.yml`) runs clippy (strict workspace
+lints, warnings are errors), the tests, a GUI-less build of the core library
+and a release build on Windows, and uploads `audio_turbo.exe` as the
 `audio_turbo-windows-x64` artifact.
 
 ## Limitations

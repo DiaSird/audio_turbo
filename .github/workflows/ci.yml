@@ -26,13 +26,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --workspace --locked
 
-      - name: Library builds without the GUI
-        run: cargo build --lib --no-default-features --locked
+      - name: Core library builds without the GUI
+        run: cargo build -p audio_turbo_core --locked
 
       - name: Build release
         run: cargo build --release --locked

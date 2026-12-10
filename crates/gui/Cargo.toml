@@ -1,0 +1,25 @@
+[package]
+name = "audio_turbo"
+description = "Steam-style peer-to-peer voice chat and messaging over IP (VPN recommended), usable alongside meeting apps"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+audio_turbo_core.workspace = true
+anyhow.workspace = true
+crossbeam-channel.workspace = true
+eframe = "0.38.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+rfd = "0.18.0"
+serde_json.workspace = true
+ureq = "3.6.0"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+
+[build-dependencies]
+resvg = "0.50.0"
+winresource = "0.1.34"

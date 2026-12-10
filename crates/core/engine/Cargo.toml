@@ -1,0 +1,23 @@
+[package]
+name = "audio_turbo_core"
+description = "Peer-to-peer voice chat and messaging engine over IP (facade over the audio_turbo_* crates)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+audio_turbo_audio.workspace = true
+audio_turbo_dsp.workspace = true
+audio_turbo_net.workspace = true
+audio_turbo_protocol.workspace = true
+crossbeam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+hound = "3.5.1"
+parking_lot.workspace = true

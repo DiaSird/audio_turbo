@@ -1,0 +1,221 @@
+# Network protocol
+
+Everything travels over one UDP socket (default port `47015`). There is no
+server, no handshake and no encryption of its own: run it over a VPN such as
+Tailscale or WireGuard when the peers are not on the same trusted LAN.
+
+## Who may talk to us
+
+```mermaid
+flowchart LR
+    dg["datagram from IP:port"] --> known{"IP in the<br/>friend list?"}
+    known -- no --> drop1["drop silently"]
+    known -- yes --> magic{"starts with 'AT'<br/>and version = 2?"}
+    magic -- no --> drop2["drop silently"]
+    magic -- yes --> decode{"payload valid<br/>for its type?"}
+    decode -- no --> drop3["drop silently"]
+    decode -- yes --> handle["handle packet"]
+```
+
+* Friends are matched by **IP only**. The port may differ, because NATs and
+  VPNs rewrite the source port; replies go to the address the packet came
+  from.
+* During a call the peer's address is updated from every packet that comes
+  in (`follow_peer`), so a NAT rebinding in the middle of a call does not cut
+  the audio.
+
+## Packet format
+
+Every packet starts with the same 4-byte header. All integers are
+little-endian.
+
+```text
+ 0       1       2         3          4 ...
++-------+-------+---------+----------+---------------------------+
+|  'A'  |  'T'  | version |   type   |  payload (type specific)  |
++-------+-------+---------+----------+---------------------------+
+                    2       1 .. 10
+```
+
+| Type | Name | Payload | Size |
+| --- | --- | --- | --- |
+| 1 | `Text` | `name_len: u8`, `name` (UTF-8, ≤ 64 B), `text` (UTF-8, ≤ 1000 B) | ≤ 1069 B |
+| 2 | `Invite` | caller display name (UTF-8, ≤ 64 B) | ≤ 68 B |
+| 3 | `Accept` | none | 4 B |
+| 4 | `Decline` | none | 4 B |
+| 5 | `Hangup` | none | 4 B |
+| 6 | `Keepalive` | none | 4 B |
+| 7 | `Voice` | `seq: u32`, then exactly 480 × `i16` samples | 968 B |
+| 8 | `ImageChunk` | `id: u32`, `index: u32`, `count: u32`, `total: u32`, data (≤ 1024 B) | ≤ 1044 B |
+| 9 | `ImageAck` | `id: u32` | 8 B |
+| 10 | `ImageNack` | `id: u32`, then up to 200 missing indices (`u32` each) | ≤ 808 B |
+
+Text that is too long is cut at a UTF-8 character boundary. No packet is
+larger than about 1.1 kB, so nothing is fragmented even on VPN links with an
+MTU of 1280 bytes.
+
+### Voice packet
+
+```text
+ 0    2    3    4            8                                        968
++----+----+----+------------+------------------------------------------+
+| AT | 02 | 07 |  seq (u32) |  480 samples, i16 LE, 48 kHz mono, 10 ms |
++----+----+----+------------+------------------------------------------+
+```
+
+* `seq` starts at 0 for each call and increases by 1 per frame. The receiver
+  uses it to reorder frames and detect losses (see the
+  [jitter buffer](audio-pipeline.md#jitter-buffer-and-playback)).
+* Frames closed by the noise gate or the transmit key are not sent. `seq`
+  only counts frames that are sent.
+* 100 packets/s × 968 B ≈ 0.77 Mbit/s of UDP payload per direction.
+
+**Version 2** changed the voice frame from 20 ms of 16 kHz (version 1) to
+10 ms of 48 kHz, for full-band audio and because RNNoise works on 480-sample
+frames at 48 kHz. Version 1 and version 2 peers silently ignore each other.
+
+## Call signalling
+
+### State machine
+
+Each side is in exactly one call state. `Incoming` and `Outgoing` remember
+the peer address.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+
+    Idle --> Outgoing: start_call → send Invite
+    Idle --> Incoming: Invite received → ring
+    Idle --> Idle: Invite from a peer that ended a call < 2 s ago → send Decline
+
+    Outgoing --> Outgoing: every 1 s → resend Invite
+    Outgoing --> Active: Accept received
+    Outgoing --> Active: Invite from the same peer (both called at once) → send Accept
+    Outgoing --> Idle: Decline received (Declined)
+    Outgoing --> Idle: hangup → send Hangup
+    Outgoing --> Idle: 30 s without answer → send Hangup (NoAnswer)
+
+    Incoming --> Active: accept → send Accept
+    Incoming --> Idle: decline → send Decline
+    Incoming --> Idle: Hangup received (caller cancelled)
+    Incoming --> Idle: 30 s (Missed)
+
+    Active --> Active: Invite from the peer → resend Accept
+    Active --> Active: any packet from the peer → refresh timer, follow address
+    Active --> Active: every 1 s → send Keepalive
+    Active --> Idle: hangup → send Hangup
+    Active --> Idle: Hangup received (RemoteHangup)
+    Active --> Idle: 10 s without packets → send Hangup (TimedOut)
+```
+
+An `Invite` from a third party while not idle is answered with `Decline`
+(busy).
+
+### Normal call
+
+```mermaid
+sequenceDiagram
+    participant A as Alice
+    participant B as Bob
+    A->>B: Invite("Alice")
+    Note over B: Incoming → rings
+    B->>A: Accept
+    Note over A,B: Active on both sides
+    loop every 10 ms while talking
+        A->>B: Voice(seq, 480 samples)
+        B->>A: Voice(seq, 480 samples)
+    end
+    loop every 1 s
+        A->>B: Keepalive
+        B->>A: Keepalive
+    end
+    A->>B: Hangup
+    Note over A,B: Idle
+```
+
+### Recovering from lost packets
+
+UDP may lose any packet. The signalling is designed so that every single loss
+is repaired by the 1-second resend:
+
+```mermaid
+sequenceDiagram
+    participant A as Alice (caller)
+    participant B as Bob
+    A->>B: Invite
+    B-xA: Accept (lost)
+    Note over A: still Outgoing
+    Note over B: Active
+    A->>B: Invite (resent after 1 s)
+    Note over B: Active + Invite from peer
+    B->>A: Accept (resent)
+    Note over A,B: Active on both sides
+```
+
+```mermaid
+sequenceDiagram
+    participant A as Alice (caller)
+    participant B as Bob
+    A->>B: Invite
+    Note over B: rings, Bob declines
+    B-xA: Decline (lost)
+    Note over B: Idle, remembers Alice for 2 s
+    A->>B: Invite (resent after 1 s)
+    Note over B: Alice ended a call < 2 s ago:<br/>do not ring again
+    B->>A: Decline
+    Note over A: Idle (Declined)
+```
+
+The 2-second **redial guard** only applies after an incoming invite ended
+without being accepted (declined, cancelled or missed). It prevents a
+resent invite that crossed the Decline from ringing again. A deliberate
+redial after 2 s rings normally.
+
+| Timer | Value | Purpose |
+| --- | --- | --- |
+| `KEEPALIVE` | 1 s | Keepalive during a call; Invite resend while ringing |
+| `PEER_TIMEOUT` | 10 s | Drop a call when nothing arrives |
+| `RING_TIMEOUT` | 30 s | Give up an unanswered invite |
+| `REDIAL_GUARD` | 2 s | Ignore repeated invites after declining |
+
+Events reported to the UI (`NetEvent`): `Message`, `Invite`, `CallStarted`,
+`CallEnded` with an `EndReason` (`LocalHangup`, `RemoteHangup`, `Declined`,
+`NoAnswer`, `Missed`, `TimedOut`), `Image` (received) and `ImageSent`
+(transfer finished or failed).
+
+## Image transfer
+
+Images are re-encoded by the GUI (longest side ≤ 2048 px, PNG or JPEG
+quality 85, ≤ 4 MiB) and sent as chunks. The transfer layer
+(`crates/core/protocol/src/transfer.rs`) is a pure state machine; the
+network layer does the I/O.
+
+```mermaid
+sequenceDiagram
+    participant S as Sender
+    participant R as Receiver
+    S->>R: ImageChunk(id, 0, count, total)
+    S->>R: ImageChunk(id, 1, ...)
+    S-xR: ImageChunk(id, 2, ...) (lost)
+    S->>R: ImageChunk(id, 3, ...)
+    Note over R: 300 ms with nothing new
+    R->>S: ImageNack(id, [2])
+    S->>R: ImageChunk(id, 2, ...)
+    Note over R: complete → show image
+    R->>S: ImageAck(id)
+    Note over S: transfer finished (ok)
+```
+
+* Every chunk repeats the header (`count`, `total`), so the receiver can
+  start from whichever chunk arrives first.
+* Chunks are sent paced (short sleeps between bursts) so a large image does
+  not overflow socket buffers or delay voice packets.
+* The receiver asks for missing chunks after 300 ms without progress
+  (`NACK_INTERVAL`).
+* If the sender hears nothing for 2 s (`PROBE_INTERVAL`) it resends chunk 0.
+  This restarts the NACK loop when every chunk was lost and makes the
+  receiver repeat a lost ACK (finished transfers are remembered for 120 s).
+  After 8 unanswered probes (`MAX_PROBES`) the transfer fails.
+* At most 8 incomplete incoming transfers are kept; an incomplete transfer
+  is dropped after 30 s of silence.

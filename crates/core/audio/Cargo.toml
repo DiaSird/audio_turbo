@@ -1,0 +1,20 @@
+[package]
+name = "audio_turbo_audio"
+description = "Audio devices, the real-time voice pipeline and the global hotkey"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+parking_lot.workspace = true
+anyhow.workspace = true
+audio_turbo_dsp.workspace = true
+audio_turbo_protocol.workspace = true
+cpal.workspace = true
+crossbeam-channel.workspace = true
+device_query = "4.0.1"
+ringbuf.workspace = true
+serde.workspace = true

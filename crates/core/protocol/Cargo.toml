@@ -1,0 +1,13 @@
+[package]
+name = "audio_turbo_protocol"
+description = "Wire format, image transfer and jitter buffer of audio_turbo"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+audio_turbo_dsp.workspace = true

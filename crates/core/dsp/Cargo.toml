@@ -1,0 +1,12 @@
+[package]
+name = "audio_turbo_dsp"
+description = "Voice DSP: resampling, noise suppression, automatic gain, limiter, gate"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+nnnoiseless.workspace = true
