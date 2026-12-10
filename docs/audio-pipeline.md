@@ -90,10 +90,11 @@ flowchart LR
     mic["microphone frame"] --> sub(("−"))
     est --> sub
     sub --> err["echo removed"]
-    err --> dt{"near end<br/>talking?"}
-    dt -- no, far end only --> learn["adapt filter (NLMS)"]
-    dt -- no, far end only --> sup["attenuate residual<br/>(only if echo was found)"]
-    dt -- yes --> keep["freeze filter,<br/>pass voice untouched"]
+    err --> res["per-bin residual<br/>suppression"]
+    res --> dt{"near end<br/>talking?"}
+    dt -- no, far end only --> learn["adapt background filter (NLMS)"]
+    dt -- no, far end only --> sup["attenuate whole frame<br/>(only if echo was found)"]
+    dt -- yes --> keep["freeze filter, keep<br/>bins that carry the voice"]
 ```
 
 * **Where:** first stage of the microphone chain, before the volume slider,
@@ -103,16 +104,33 @@ flowchart LR
 * **Filter:** partitioned-block frequency-domain NLMS (overlap-save, FFT of
   960 points via `realfft`), 32 partitions = 320 ms of echo path, which
   covers both device buffers and the room's reverberation.
+* **Two filters:** a background filter adapts; a foreground copy produces
+  the output and is replaced only while the background one cancels better
+  (both errors contain the same near-end talk, so the comparison stays fair
+  during double talk). Talk that slips past the detector can disturb the
+  background filter, never the output; a background filter that got 6 dB
+  worse is restarted from the foreground.
 * **Double talk:** before the filter has learned the echo path, only a
-  microphone louder than anything played counts as a person talking; after
-  that, talk is what the echo estimate cannot explain. During double talk
-  the filter stops adapting and nothing is attenuated.
+  microphone louder than anything played counts as a person talking. After
+  that, the canceller tracks how much echo the filter normally leaves
+  (error power relative to the echo estimate while only the far end talks);
+  an error 9 dB above that is talk. The earlier level comparison with the
+  speaker signal (Geigel detector) missed talk about as loud as the echo:
+  the whole frame was then attenuated, cutting the talker and letting the
+  far end hear a noisy copy of its own voice.
 * **Divergence guard:** if the output stays louder than the microphone for
   about half a second, the filter is reset.
-* **Residual suppression:** while only the far end talks and the filter has
-  found an echo, the remaining signal is attenuated by 20 dB. With a headset
-  there is no echo, the filter never converges, and the microphone is never
-  attenuated, so the voice is not chopped.
+* **Residual suppression per bin** (`residual.rs`): loudspeaker distortion
+  and the filter's own error leave a residual that no linear filter removes.
+  For each of the 481 frequency bins, the expected residual is the echo
+  estimate times a leakage factor learnt while only the far end talks; a bin
+  is attenuated (down to -26 dB) only as far as that residual dominates it.
+  Bins that carry the near-end voice pass, so this works **during double
+  talk**. Square-root Hann windows with 50 % overlap; adds 10 ms of latency.
+* **Whole-frame suppression:** while only the far end talks and the filter
+  has found an echo, the frame is attenuated by a further 20 dB. With a
+  headset there is no echo, the filter never converges, and the microphone
+  is never attenuated, so the voice is not chopped.
 * **Automatic volume holds** while only the far end talks, so it cannot
   amplify residual echo.
 
@@ -121,9 +139,18 @@ Measured in `tests/voice_echo.rs` (speaker leaks into the microphone after
 
 | Situation | Without | With |
 | --- | --- | --- |
-| Talker hears own voice back | -21.8 dBFS | -57.7 dBFS |
-| Both on speakers, 3–5.5 s after a 1 s burst (howling) | -14 dBFS, not decaying | ≤ -75 dBFS |
-| Other side talks over the echo (double talk) | — | voice arrives at -0.4 dB |
+| Talker hears own voice back | -22.0 dBFS | -75.0 dBFS |
+| Both on speakers, 3–5.5 s after a 1 s burst (howling) | -14 dBFS, not decaying | -64 dBFS |
+| Other side talks over the echo (double talk) | — | voice arrives at -0.5 dB |
+| Talker's own voice coming back **during double talk** | -6.0 dB | -29.8 dB |
+
+Measured in the DSP unit test `suppresses_residual_echo_during_double_talk`
+(a distorting loudspeaker, a voiced near-end talker over far-end babble):
+
+| During double talk | Linear filter only | With per-bin suppression |
+| --- | --- | --- |
+| Echo left, relative to the echo at the microphone | -19.6 dB | -24.5 dB |
+| Near-end voice kept | -0.5 dB | -0.8 dB |
 
 Two PCs in the **same room** can still couple through each other's
 speakers and microphones; use headphones in that case.

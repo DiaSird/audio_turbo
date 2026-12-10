@@ -1,9 +1,10 @@
 //! Text messaging and voice chat over UDP.
 //!
-//! Traffic is **not encrypted**. When talking across the internet, connect the
-//! peers through a VPN (Tailscale, WireGuard, ZeroTier, ...) and use the VPN
-//! addresses. Packets from IP addresses that are not in the friend list are
-//! silently dropped.
+//! Every packet is **encrypted and authenticated** with the Noise protocol
+//! (`Noise_IK_25519_ChaChaPoly_BLAKE2s`, the construction WireGuard uses; see
+//! [`secure`](crate::secure) for the session rules). Each installation has an
+//! [`Identity`] key pair; friends exchange their [`PublicKey`] codes once.
+//! Packets from anyone else, or that fail authentication, are dropped.
 //!
 //! Peers are matched by **IP address only**, and the call follows the source
 //! port the peer actually uses. Some VPNs and NATs rewrite the UDP source
@@ -20,14 +21,17 @@
 //!   | <== Voice / Keepalive ======> |   CallState::Active
 //!   | --- Hangup ------------------> |
 //! ```
+mod crypto;
 mod events;
 mod punch;
+pub mod secure;
 mod session;
 mod signalling;
 #[cfg(test)]
 mod tests;
 mod workers;
 
+pub use crypto::{Identity, PublicKey};
 pub use events::{CallState, EndReason, NetEvent};
 
 use audio_turbo_audio::Shared;
@@ -35,8 +39,8 @@ use audio_turbo_protocol::Packet;
 use audio_turbo_protocol::transfer::{self, Transfers};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
+use secure::Secure;
 use session::Inner;
-use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -70,6 +74,7 @@ impl Net {
     /// `port` 0 picks a free port (see [`Net::local_port`]).
     pub fn start(
         port: u16,
+        identity: Identity,
         shared: Arc<Shared>,
         voice_rx: Receiver<Vec<i16>>,
         events: Sender<NetEvent>,
@@ -81,7 +86,7 @@ impl Net {
             socket,
             shared,
             call: Mutex::new((CallState::Idle, Instant::now())),
-            allowed: Mutex::new(HashSet::new()),
+            secure: Mutex::new(Secure::new(identity)?),
             events,
             stop,
             display_name: Mutex::new(String::new()),
@@ -113,12 +118,27 @@ impl Net {
         *self.inner.display_name.lock() = name.to_string();
     }
 
-    /// Replaces the friends: we accept packets from their IP addresses and
-    /// keep a path to them open through routers (hole punching).
-    pub fn set_allowed(&self, addrs: impl IntoIterator<Item = SocketAddr>) {
-        let addrs: Vec<SocketAddr> = addrs.into_iter().collect();
-        *self.inner.allowed.lock() = addrs.iter().map(SocketAddr::ip).collect();
-        *self.inner.punch_targets.lock() = addrs;
+    /// This installation's public key, which friends need.
+    pub fn public_key(&self) -> PublicKey {
+        self.inner.secure.lock().public_key()
+    }
+
+    /// Whether the friend with `key` is online: it answered recently (every
+    /// friend is pinged every few seconds).
+    pub fn is_online(&self, key: &PublicKey) -> bool {
+        self.inner.secure.lock().is_online(key, Instant::now())
+    }
+
+    /// Replaces the friends: their addresses and public keys. Only they can
+    /// talk to us, and a path to each is kept open through routers (hole
+    /// punching, which also sets up the encrypted session early).
+    pub fn set_friends(&self, friends: impl IntoIterator<Item = (SocketAddr, PublicKey)>) {
+        let friends: Vec<(SocketAddr, PublicKey)> = friends.into_iter().collect();
+        self.inner
+            .secure
+            .lock()
+            .set_friends(friends.iter().copied());
+        *self.inner.punch_targets.lock() = friends.into_iter().map(|(a, _)| a).collect();
         self.inner.punch_now.store(true, Ordering::Relaxed);
     }
 

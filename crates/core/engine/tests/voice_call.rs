@@ -223,19 +223,22 @@ fn real_devices_call_over_loopback() {
         ptt_key: None,
         ..Default::default()
     };
-    let (mut a, a_ev) = audio_turbo_core::Engine::start(&base).unwrap();
-    let (mut b, b_ev) = audio_turbo_core::Engine::start(&base).unwrap();
+    let id = || audio_turbo_core::Identity::generate().unwrap();
+    let (mut a, a_ev) = audio_turbo_core::Engine::start(&base, id()).unwrap();
+    let (mut b, b_ev) = audio_turbo_core::Engine::start(&base, id()).unwrap();
     let pa = std::net::SocketAddr::from(([127, 0, 0, 1], a.local_port().unwrap()));
     let pb = std::net::SocketAddr::from(([127, 0, 0, 1], b.local_port().unwrap()));
     let mut sa = base.clone();
     sa.friends.push(audio_turbo_core::Friend {
         name: "b".into(),
         addr: pb.to_string(),
+        public_key: b.public_key().to_code(),
     });
     let mut sb = base;
     sb.friends.push(audio_turbo_core::Friend {
         name: "a".into(),
         addr: pa.to_string(),
+        public_key: a.public_key().to_code(),
     });
     a.apply(&sa);
     b.apply(&sb);

@@ -1,6 +1,9 @@
 //! Impairing UDP relay that sits between two peers.
 
 use super::Rng;
+use audio_turbo_core::dsp::FRAME_SAMPLES;
+use audio_turbo_core::protocol::envelope::TRANSPORT_OVERHEAD;
+use audio_turbo_core::protocol::{Envelope, Packet};
 use std::collections::BinaryHeap;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -169,11 +172,24 @@ impl Drop for Relay {
     }
 }
 
-/// Packet type byte of an audio_turbo datagram (`"AT" ver type ...`).
-pub fn packet_type(d: &[u8]) -> Option<u8> {
-    (d.len() >= 4 && &d[..2] == b"AT").then(|| d[3])
+/// Length of the packet sealed in a transport datagram; `None` for
+/// handshakes. The relay cannot read the packet: it is encrypted.
+pub fn sealed_len(d: &[u8]) -> Option<usize> {
+    matches!(Envelope::parse(d), Some(Envelope::Transport { .. }))
+        .then(|| d.len() - TRANSPORT_OVERHEAD)
 }
 
-pub const PKT_ACCEPT: u8 = 3;
-pub const PKT_DECLINE: u8 = 4;
-pub const PKT_VOICE: u8 = 7;
+/// Whether `d` carries a voice frame (recognisable by its size alone).
+pub fn is_voice(d: &[u8]) -> bool {
+    let voice = Packet::Voice {
+        seq: 0,
+        samples: vec![0; FRAME_SAMPLES],
+    };
+    sealed_len(d) == Some(voice.encode().len())
+}
+
+/// Whether `d` carries a packet without payload: Accept, Decline, Hangup or
+/// Keepalive (they look alike once encrypted).
+pub fn is_bare_signal(d: &[u8]) -> bool {
+    sealed_len(d) == Some(Packet::Accept.encode().len())
+}

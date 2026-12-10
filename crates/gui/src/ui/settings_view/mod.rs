@@ -317,7 +317,26 @@ impl App {
             }
         });
 
+        self.own_key(ui);
         self.direct_connection(ui);
+    }
+
+    /// Our public key, which friends enter to add us.
+    fn own_key(&mut self, ui: &mut Ui) {
+        section_title(ui, self.i18n.t("connection.key_title"));
+        w::row(ui, |ui| {
+            w::sublabel(ui, self.i18n.t("connection.key_desc"));
+            ui.add_space(6.0);
+            let Some(engine) = &self.engine else { return };
+            let code = engine.public_key().to_code();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&code).monospace());
+                if ui.button(self.i18n.t("connection.copy_key")).clicked() {
+                    ui.ctx().copy_text(code.clone());
+                    self.toast(self.i18n.t("connection.key_copied").to_owned());
+                }
+            });
+        });
     }
 
     /// Direct connection over the internet without a VPN (hole punching),

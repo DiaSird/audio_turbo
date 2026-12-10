@@ -2,7 +2,9 @@
 
 use super::active_level_db;
 use audio_turbo_core::dsp::WIRE_RATE;
-use audio_turbo_core::{Engine, Friend, NetEvent, Settings, Threshold, VirtualMic, VirtualSpeaker};
+use audio_turbo_core::{
+    Engine, Friend, Identity, NetEvent, Settings, Threshold, VirtualMic, VirtualSpeaker,
+};
 use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
@@ -65,7 +67,9 @@ impl Peer {
             ..Settings::default()
         };
         let (engine, events, mic, speaker) =
-            Engine::start_virtual(&settings, mic_rate, speaker_rate).expect("engine start");
+            // A fresh key pair per peer, never the user's own identity file.
+            Engine::start_virtual(&settings, Identity::generate().unwrap(), mic_rate, speaker_rate)
+                .expect("engine start");
         let card = Arc::new(Mutex::new(Card {
             mic_queue: VecDeque::new(),
             mic_pos: 0,
@@ -120,11 +124,13 @@ impl Peer {
         SocketAddr::from(([127, 0, 0, 1], self.engine.local_port().unwrap()))
     }
 
-    /// Adds a friend reachable at `addr` and applies the settings live.
-    pub fn add_friend(&mut self, name: &str, addr: SocketAddr) {
+    /// Adds `other` as a friend reachable at `addr` (with its public key) and
+    /// applies the settings live.
+    pub fn add_friend(&mut self, other: &Self, addr: SocketAddr) {
         self.settings.friends.push(Friend {
-            name: name.into(),
+            name: other.name.clone(),
             addr: addr.to_string(),
+            public_key: other.engine.public_key().to_code(),
         });
         self.engine.apply(&self.settings);
     }
@@ -234,9 +240,8 @@ fn spawn_card_clock(
 /// Makes `a` and `b` friends directly over loopback.
 pub fn befriend(a: &mut Peer, b: &mut Peer) {
     let (aa, ba) = (a.addr(), b.addr());
-    let (an, bn) = (a.name.clone(), b.name.clone());
-    a.add_friend(&bn, ba);
-    b.add_friend(&an, aa);
+    a.add_friend(b, ba);
+    b.add_friend(a, aa);
 }
 
 /// `caller` dials `callee_addr`, `callee` accepts; waits until both sides

@@ -1,0 +1,51 @@
+name: Release
+
+# Started by `cargo xtask --patch|--minor|--major -m "message"`, which pushes
+# a version tag.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build and publish (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build release
+        run: cargo build --release --locked -p audio_turbo
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "audio_turbo-${{ github.ref_name }}-windows-x64"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/release/audio_turbo.exe $name/
+          Copy-Item README.md $name/
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          "ASSET=$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The release commit carries the message given to `cargo xtask`.
+          $notes = git log -1 --format=%B
+          gh release create "${{ github.ref_name }}" $env:ASSET `
+            --title "audio_turbo ${{ github.ref_name }}" `
+            --notes "$notes"

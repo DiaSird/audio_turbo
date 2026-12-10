@@ -1,18 +1,19 @@
-//! Wire format of the UDP packets.
+//! The packets exchanged by peers, before encryption.
 //!
 //! ```text
 //! [magic "AT" 2B][version 1B][type 1B][payload ...]
 //! ```
 //!
-//! Every packet is at most ~1.1 kB, so it is not fragmented even on VPN links
-//! with an MTU of 1280 bytes. Images are split into [`CHUNK_DATA`]-byte chunks
+//! An encoded packet is never sent as is: it is encrypted into a transport
+//! [`envelope`](crate::envelope). Even sealed, every packet fits in
+//! [`MAX_DATAGRAM`](crate::envelope::MAX_DATAGRAM) bytes, so nothing is
+//! fragmented on VPN links. Images are split into [`CHUNK_DATA`]-byte chunks
 //! (see [`crate::transfer`]).
 
 use audio_turbo_dsp::FRAME_SAMPLES;
 
-const MAGIC: [u8; 2] = *b"AT";
-/// 2: voice frames are 10 ms of 48 kHz (version 1 used 20 ms of 16 kHz).
-const VERSION: u8 = 2;
+use crate::envelope::{MAGIC, VERSION};
+
 /// Maximum length of a chat message in bytes (longer text is truncated).
 pub const MAX_TEXT: usize = 1000;
 /// Maximum length of a display name in bytes.
@@ -296,10 +297,16 @@ mod tests {
             id: 0,
             missing: vec![0; MAX_NACK],
         };
-        for p in [voice, chunk, nack] {
-            // 28 bytes of IPv4 + UDP headers; 1280 is the IPv6 minimum MTU
-            // used by Tailscale and WireGuard.
-            assert!(p.encode().len() + 28 <= 1280, "{p:?}");
+        let text = Packet::Text {
+            from: "名".repeat(MAX_NAME),
+            text: "x".repeat(MAX_TEXT),
+        };
+        let invite = Packet::Invite {
+            from: "名".repeat(MAX_NAME),
+        };
+        for p in [voice, chunk, nack, text, invite] {
+            let sealed = p.encode().len() + crate::envelope::TRANSPORT_OVERHEAD;
+            assert!(sealed <= crate::envelope::MAX_DATAGRAM, "{sealed} B: {p:?}");
         }
     }
 

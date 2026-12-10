@@ -12,6 +12,7 @@ mod filter;
 mod gate;
 mod plc;
 mod resample;
+mod residual;
 #[cfg(test)]
 mod test_util;
 

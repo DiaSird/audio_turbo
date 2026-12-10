@@ -4,18 +4,18 @@ use super::*;
 use audio_turbo_audio::hotkey::HotkeyState;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-fn node(name: &str) -> (Net, Receiver<NetEvent>, Arc<Shared>, Sender<Vec<i16>>) {
+type Node = (Net, Receiver<NetEvent>, Arc<Shared>, Sender<Vec<i16>>);
+
+fn node(name: &str) -> Node {
+    let id = Identity::generate().unwrap();
+    node_with(name, id, 0, Arc::new(AtomicBool::new(false)))
+}
+
+fn node_with(name: &str, id: Identity, port: u16, stop: Arc<AtomicBool>) -> Node {
     let shared = Arc::new(Shared::new(Arc::new(HotkeyState::default())));
     let (vtx, vrx) = crossbeam_channel::unbounded();
     let (etx, erx) = crossbeam_channel::unbounded();
-    let net = Net::start(
-        0,
-        Arc::clone(&shared),
-        vrx,
-        etx,
-        Arc::new(AtomicBool::new(false)),
-    )
-    .unwrap();
+    let net = Net::start(port, id, Arc::clone(&shared), vrx, etx, stop).unwrap();
     net.set_display_name(name);
     (net, erx, shared, vtx)
 }
@@ -24,13 +24,18 @@ fn addr(n: &Net) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], n.local_port().unwrap()))
 }
 
+/// Makes `a` and `b` friends that reach each other directly.
+fn befriend(a: &Net, b: &Net) {
+    a.set_friends([(addr(b), b.public_key())]);
+    b.set_friends([(addr(a), a.public_key())]);
+}
+
 #[test]
 fn message_invite_accept_voice_hangup() {
     let t = Duration::from_secs(2);
     let (a, a_ev, _a_sh, a_voice) = node("alice");
     let (b, b_ev, b_sh, _b_voice) = node("bob");
-    a.set_allowed([addr(&b)]);
-    b.set_allowed([addr(&a)]);
+    befriend(&a, &b);
 
     a.send_message(addr(&b), "hello").unwrap();
     let NetEvent::Message { name, text, .. } = b_ev.recv_timeout(t).unwrap() else {
@@ -77,7 +82,15 @@ fn message_invite_accept_voice_hangup() {
 fn ignores_strangers() {
     let (a, _a_ev, _, _) = node("alice");
     let (b, b_ev, _, _) = node("bob");
-    // `b` does not list `a` as a friend.
+    // Without a key nothing can be sent at all.
+    assert!(a.send_message(addr(&b), "spam").is_err());
+    // `a` knows `b`, but `b` does not list `a`: the handshake is refused.
+    a.set_friends([(addr(&b), b.public_key())]);
+    a.send_message(addr(&b), "spam").unwrap();
+    assert!(b_ev.recv_timeout(Duration::from_millis(400)).is_err());
+    // A friend entry with the wrong key is refused too.
+    let (c, _c_ev, _, _) = node("carol");
+    b.set_friends([(addr(&a), c.public_key())]);
     a.send_message(addr(&b), "spam").unwrap();
     assert!(b_ev.recv_timeout(Duration::from_millis(400)).is_err());
 }
@@ -106,8 +119,8 @@ fn voice_survives_port_rewriting() {
     // `b` reaches `a` only through the relay, so `a` sees `b` from a port
     // that differs from the one `a` dials.
     let relay = port_rewriting_relay(addr(&a));
-    a.set_allowed([addr(&b)]);
-    b.set_allowed([relay]);
+    a.set_friends([(addr(&b), b.public_key())]);
+    b.set_friends([(relay, a.public_key())]);
 
     a.start_call(addr(&b)).unwrap();
     let NetEvent::Invite { .. } = b_ev.recv_timeout(t).unwrap() else {
@@ -153,8 +166,7 @@ fn image_roundtrip() {
     let t = Duration::from_secs(5);
     let (a, a_ev, _, _) = node("alice");
     let (b, b_ev, _, _) = node("bob");
-    a.set_allowed([addr(&b)]);
-    b.set_allowed([addr(&a)]);
+    befriend(&a, &b);
     let image: Vec<u8> = (0..300_000_u32).map(|i| (i * 7) as u8).collect();
     let id = a.send_image(addr(&b), image.clone()).unwrap();
     let NetEvent::Image { data, .. } = b_ev.recv_timeout(t).unwrap() else {
@@ -175,14 +187,72 @@ fn friends_are_sent_hole_punching_packets() {
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
     let (a, _ev, _sh, _voice) = node("alice");
-    a.set_allowed([friend.local_addr().unwrap()]);
+    let key = Identity::generate().unwrap().public_key();
+    a.set_friends([(friend.local_addr().unwrap(), key)]);
     // Without any call or message, the friend list alone opens the path.
-    let mut buf = [0_u8; 64];
+    let mut buf = [0_u8; 256];
     let (n, from) = friend.recv_from(&mut buf).unwrap();
     assert_eq!(
         from.port(),
         a.local_port().unwrap(),
         "sent from the main socket"
     );
-    assert_eq!(Packet::decode(&buf[..n]), Some(Packet::Keepalive));
+    // The punch starts the encrypted session: a handshake init.
+    assert!(matches!(
+        audio_turbo_protocol::Envelope::parse(&buf[..n]),
+        Some(audio_turbo_protocol::Envelope::Init { .. })
+    ));
+}
+
+#[test]
+fn messages_flow_again_after_a_peer_restarts() {
+    let (a, _a_ev, _, _) = node("alice");
+    let id = Identity::generate().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (b, b_ev, _, _) = node_with("bob", id.clone(), 0, Arc::clone(&stop));
+    befriend(&a, &b);
+    a.send_message(addr(&b), "before").unwrap();
+    assert!(matches!(
+        b_ev.recv_timeout(Duration::from_secs(2)).unwrap(),
+        NetEvent::Message { .. }
+    ));
+
+    // Bob restarts on the same port with the same key; Alice still holds the
+    // old session, which the new Bob cannot open.
+    let port = b.local_port().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    drop((b, b_ev));
+    // The threads notice `stop` within 200 ms and release the port.
+    std::thread::sleep(Duration::from_millis(500));
+    let (b, b_ev, _, _) = node_with("bob", id, port, Arc::new(AtomicBool::new(false)));
+    b.set_friends([(addr(&a), a.public_key())]);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline, "no message after the restart");
+        a.send_message(addr(&b), "after").unwrap();
+        if let Ok(NetEvent::Message { text, .. }) = b_ev.recv_timeout(Duration::from_millis(300)) {
+            assert_eq!(text, "after");
+            break;
+        }
+    }
+}
+
+#[test]
+fn friends_show_online_and_strangers_do_not() {
+    let (a, _a_ev, _, _) = node("alice");
+    let (b, _b_ev, _, _) = node("bob");
+    befriend(&a, &b);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !(a.is_online(&b.public_key()) && b.is_online(&a.public_key())) {
+        assert!(Instant::now() < deadline, "friends never showed online");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (c, _c_ev, _, _) = node("carol");
+    c.set_friends([(addr(&a), a.public_key())]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !a.is_online(&c.public_key()),
+        "a stranger counted as online"
+    );
 }

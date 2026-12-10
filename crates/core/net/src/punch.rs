@@ -3,7 +3,7 @@
 //! * **Hole punching.** A router only lets a UDP packet in from an address
 //!   that a packet was recently sent to. Every peer therefore sends a small
 //!   `Keepalive` to every friend now and then (and right after the friend
-//!   list changes). Once both sides have done so, both routers have an open
+//!   list changes). It also tells friends we are online. Once both sides have done so, both routers have an open
 //!   mapping and packets flow directly. Works with the common "cone" NATs;
 //!   not with symmetric NATs or carrier-grade NAT, where a VPN is needed.
 //! * **Public address lookup (STUN).** On request, one STUN binding request
@@ -17,8 +17,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How often every friend is sent a hole-punching packet. Routers usually
-/// forget an idle UDP mapping after 30 s or more.
-pub(crate) const PUNCH_INTERVAL: Duration = Duration::from_secs(15);
+/// forget an idle UDP mapping after 30 s or more. The packet doubles as the
+/// presence ping: a friend that keeps receiving it shows us as online.
+pub(crate) const PUNCH_INTERVAL: Duration = Duration::from_secs(10);
 /// Public STUN server used by [`Inner::lookup_public_address`].
 pub(crate) const STUN_SERVER: &str = "stun.l.google.com:19302";
 

@@ -17,7 +17,7 @@ use super::settings_view::{KeyTarget, Page};
 use super::theme::*;
 use super::util;
 use audio_turbo_core::net::resolve;
-use audio_turbo_core::{CallState, Engine, Friend, NetEvent, Settings};
+use audio_turbo_core::{CallState, Engine, Friend, NetEvent, Settings, identity};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui::{self, Frame, TextureHandle, Ui};
 use std::collections::HashMap;
@@ -102,6 +102,10 @@ struct Chat {
 struct AddFriend {
     name: String,
     addr: String,
+    /// The friend's public key code.
+    key: String,
+    /// Index of the friend being edited; `None` adds a new one.
+    editing: Option<usize>,
     error: Option<String>,
 }
 
@@ -109,6 +113,7 @@ struct AddFriend {
 enum Action {
     OpenChat(String),
     Call(String),
+    Edit(String),
     Remove(String),
 }
 
@@ -191,8 +196,17 @@ impl App {
         self.engine = None;
         self.events = None;
         let mut last_err = None;
+        let path = identity::default_path();
+        let me = match identity::load_or_create(&path) {
+            Ok(me) => me,
+            Err(e) => {
+                self.running_port = None;
+                self.engine_error = Some(format!("{e:#}"));
+                return;
+            }
+        };
         for _ in 0..10 {
-            match Engine::start(&self.settings) {
+            match Engine::start(&self.settings, me.clone()) {
                 Ok((engine, events)) => {
                     self.running_port = engine.local_port();
                     self.engine = Some(engine);
@@ -278,9 +292,19 @@ impl App {
             });
     }
 
+    /// Address of the friend `key`, or why it cannot be reached.
+    pub(super) fn reachable(&self, key: &str) -> anyhow::Result<SocketAddr> {
+        if let Some(i) = self.friend_by_key(key)
+            && self.settings.friends[i].key().is_none()
+        {
+            anyhow::bail!("{}", self.i18n.t("error.no_key"));
+        }
+        resolve(key)
+    }
+
     fn start_call(&mut self, key: &str) {
         let Some(engine) = &self.engine else { return };
-        let result = resolve(key).and_then(|addr| engine.start_call(addr));
+        let result = self.reachable(key).and_then(|addr| engine.start_call(addr));
         if let Err(e) = result {
             let msg = self
                 .i18n
@@ -300,7 +324,9 @@ impl App {
         }
         chat.input.clear();
         let result = match &self.engine {
-            Some(engine) => resolve(key).and_then(|addr| engine.send_message(addr, &text)),
+            Some(engine) => self
+                .reachable(key)
+                .and_then(|addr| engine.send_message(addr, &text)),
             None => Err(anyhow::anyhow!(self.i18n.t("status.offline").to_owned())),
         };
         let Some(chat) = self.chats.get_mut(key) else {

@@ -58,7 +58,7 @@ def overview():
     b.append(text(765, 360, "headset (shared with Zoom/Teams)", 12, MUTED))
     # tunnel
     b.append(f"<rect x='260' y='120' width='380' height='70' rx='35' fill='#eef2ff' stroke='{INDIGO}' stroke-width='2' stroke-dasharray='6 4'/>")
-    b.append(text(450, 112, "VPN (Tailscale / WireGuard) or LAN", 13, INDIGO))
+    b.append(text(450, 112, "Noise-encrypted UDP: LAN, internet or VPN", 13, INDIGO))
     b.append(f"<line x1='275' y1='142' x2='625' y2='142' stroke='{INK}' stroke-width='2' marker-end='url(#arrow)'/>")
     b.append(f"<line x1='625' y1='168' x2='275' y2='168' stroke='{INK}' stroke-width='2' marker-end='url(#arrow)'/>")
     b.append(text(450, 137, "UDP :47015", 12, INK))

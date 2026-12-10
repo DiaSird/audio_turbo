@@ -1,10 +1,10 @@
 //! Floating windows: incoming call, add friend and toasts.
 
-use super::{App, TOAST_TIME};
+use super::{AddFriend, App, TOAST_TIME};
 use crate::ui::theme::*;
 use crate::ui::widgets as w;
 use audio_turbo_core::net::resolve;
-use audio_turbo_core::{CallState, Friend};
+use audio_turbo_core::{CallState, Friend, PublicKey};
 use eframe::egui::{self, Align2, CornerRadius, Frame, Key, Margin, RichText, vec2};
 
 impl App {
@@ -57,7 +57,12 @@ impl App {
         };
         let mut open = true;
         let mut done = false;
-        egui::Window::new(self.i18n.t("friend.add.title"))
+        let title = if form.editing.is_some() {
+            self.i18n.t("friend.edit.title")
+        } else {
+            self.i18n.t("friend.add.title")
+        };
+        egui::Window::new(title)
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
@@ -79,6 +84,14 @@ impl App {
                         .hint_text("100.64.0.2  /  100.64.0.2:47015"),
                 );
                 ui.add_space(6.0);
+                w::label(ui, self.i18n.t("friend.add.key"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.key)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text(self.i18n.t("friend.add.key_hint")),
+                );
+                ui.add_space(6.0);
                 w::sublabel(ui, self.i18n.t("friend.add.vpn_hint"));
                 w::sublabel(ui, self.i18n.t("friend.add.mutual_hint"));
                 if let Some(e) = &form.error {
@@ -88,19 +101,8 @@ impl App {
                 ui.horizontal(|ui| {
                     let enter = ui.input(|i| i.key_pressed(Key::Enter));
                     if w::primary_button(ui, self.i18n.t("friend.add.confirm")).clicked() || enter {
-                        let name = form.name.trim().to_owned();
-                        let addr = form.addr.trim().to_owned();
-                        form.error = if name.is_empty() {
-                            Some(self.i18n.t("friend.add.error_name").to_owned())
-                        } else if resolve(&addr).is_err() {
-                            Some(self.i18n.t("friend.add.error_address").to_owned())
-                        } else if self.settings.friends.iter().any(|f| f.addr == addr) {
-                            Some(self.i18n.t("friend.add.error_duplicate").to_owned())
-                        } else {
-                            self.settings.friends.push(Friend { name, addr });
-                            done = true;
-                            None
-                        };
+                        form.error = self.save_friend(&form).err();
+                        done = form.error.is_none();
                     }
                     if w::button(ui, self.i18n.t("common.cancel")).clicked() {
                         done = true;
@@ -109,6 +111,71 @@ impl App {
             });
         if open && !done {
             self.add_friend = Some(form);
+        }
+    }
+
+    /// Validates the dialog and adds (or updates) the friend; returns the
+    /// message to show otherwise.
+    fn save_friend(&mut self, form: &AddFriend) -> Result<(), String> {
+        let name = form.name.trim().to_owned();
+        let addr = form.addr.trim().to_owned();
+        let err = |k: &str| Err(self.i18n.t(k).to_owned());
+        if name.is_empty() {
+            return err("friend.add.error_name");
+        }
+        if resolve(&addr).is_err() {
+            return err("friend.add.error_address");
+        }
+        let Ok(key) = PublicKey::from_code(&form.key) else {
+            return err("friend.add.error_key");
+        };
+        if self.engine.as_ref().is_some_and(|e| e.public_key() == key) {
+            return err("friend.add.error_own_key");
+        }
+        let others = || {
+            self.settings
+                .friends
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != form.editing)
+                .map(|(_, f)| f)
+        };
+        if others().any(|f| f.addr == addr) {
+            return err("friend.add.error_duplicate");
+        }
+        if others().any(|f| f.key() == Some(key)) {
+            return err("friend.add.error_duplicate_key");
+        }
+        let friend = Friend {
+            name,
+            addr,
+            public_key: key.to_code(),
+        };
+        match form.editing {
+            Some(i) if i < self.settings.friends.len() => {
+                let old = std::mem::replace(&mut self.settings.friends[i], friend);
+                self.rekey_chat(&old.addr, &self.settings.friends[i].addr.clone());
+            }
+            _ => self.settings.friends.push(friend),
+        }
+        Ok(())
+    }
+
+    /// Chats, tabs and the active tab are keyed by address: follow an edit.
+    fn rekey_chat(&mut self, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        if let Some(chat) = self.chats.remove(old) {
+            self.chats.insert(new.to_owned(), chat);
+        }
+        for t in &mut self.tabs {
+            if t == old {
+                new.clone_into(t);
+            }
+        }
+        if self.active_tab.as_deref() == Some(old) {
+            self.active_tab = Some(new.to_owned());
         }
     }
 

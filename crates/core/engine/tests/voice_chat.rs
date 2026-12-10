@@ -21,6 +21,8 @@ mod common;
 use audio_turbo_core::NetEvent;
 use audio_turbo_core::dsp::WIRE_RATE;
 use common::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const RATE: u32 = WIRE_RATE; // Resamplers are pass-through.
@@ -166,8 +168,8 @@ fn white_noise_survives_jitter_reordering_and_duplicates() {
         },
         Box::new(|_, _| true),
     );
-    a.add_friend("bob", net.addr_for_a);
-    b.add_friend("alice", net.addr_for_b);
+    a.add_friend(&b, net.addr_for_a);
+    b.add_friend(&a, net.addr_for_b);
     connect(&a, &b, net.addr_for_a);
     sleep_ms(200);
 
@@ -203,28 +205,35 @@ fn white_noise_survives_jitter_reordering_and_duplicates() {
     report_card(&b);
 }
 
+/// Drops the first payload-less packet bob sends once `armed` is set. Bob
+/// sends nothing else while ringing, so it is his answer to the invite.
+fn lose_next_signal_from_b(armed: Arc<AtomicBool>) -> Filter {
+    let mut dropped = false;
+    Box::new(move |a_to_b, d| {
+        let lose = !a_to_b && !dropped && armed.load(Ordering::Relaxed) && is_bare_signal(d);
+        dropped |= lose;
+        !lose
+    })
+}
+
 #[test]
 fn call_connects_when_the_accept_is_lost() {
     let _g = serial();
     let mut a = Peer::new("alice", RATE, RATE);
     let mut b = Peer::new("bob", RATE, RATE);
-    let mut dropped = false;
+    let armed = Arc::new(AtomicBool::new(false));
     let net = Relay::new(
         a.addr(),
         b.addr(),
         Impairment::NONE,
-        Box::new(move |a_to_b, d| {
-            // Lose bob's first Accept.
-            let first_accept = !a_to_b && packet_type(d) == Some(PKT_ACCEPT) && !dropped;
-            dropped |= first_accept;
-            !first_accept
-        }),
+        lose_next_signal_from_b(Arc::clone(&armed)),
     );
-    a.add_friend("bob", net.addr_for_a);
-    b.add_friend("alice", net.addr_for_b);
+    a.add_friend(&b, net.addr_for_a);
+    b.add_friend(&a, net.addr_for_b);
 
     a.engine.start_call(net.addr_for_a).unwrap();
     b.wait_event("invite", |e| matches!(e, NetEvent::Invite { .. }));
+    armed.store(true, Ordering::Relaxed); // lose the Accept
     b.engine.accept_call().unwrap();
     b.wait_event("call start", |e| matches!(e, NetEvent::CallStarted(_)));
     a.wait_event("call start despite the lost Accept", |e| {
@@ -248,24 +257,20 @@ fn declined_call_does_not_ring_again_when_the_decline_is_lost() {
     let _g = serial();
     let a = Peer::new("alice", RATE, RATE);
     let b = Peer::new("bob", RATE, RATE);
-    let mut dropped = false;
+    let armed = Arc::new(AtomicBool::new(false));
     let net = Relay::new(
         a.addr(),
         b.addr(),
         Impairment::NONE,
-        Box::new(move |a_to_b, d| {
-            // Lose bob's first Decline.
-            let first_decline = !a_to_b && packet_type(d) == Some(PKT_DECLINE) && !dropped;
-            dropped |= first_decline;
-            !first_decline
-        }),
+        lose_next_signal_from_b(Arc::clone(&armed)),
     );
     let (mut a, mut b) = (a, b);
-    a.add_friend("bob", net.addr_for_a);
-    b.add_friend("alice", net.addr_for_b);
+    a.add_friend(&b, net.addr_for_a);
+    b.add_friend(&a, net.addr_for_b);
 
     a.engine.start_call(net.addr_for_a).unwrap();
     b.wait_event("invite", |e| matches!(e, NetEvent::Invite { .. }));
+    armed.store(true, Ordering::Relaxed); // lose the Decline
     b.engine.hangup(); // decline
     a.wait_event("declined despite the lost Decline", |e| {
         matches!(

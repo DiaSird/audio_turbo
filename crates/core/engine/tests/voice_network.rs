@@ -41,10 +41,10 @@ fn gaps_heard(loss: f32, jitter_ms: u64, secs: usize) -> usize {
             jitter: Duration::from_millis(jitter_ms),
             duplicate: 0.0,
         },
-        Box::new(move |_, d| packet_type(d) != Some(PKT_VOICE) || rng.unit() >= loss),
+        Box::new(move |_, d| !is_voice(d) || rng.unit() >= loss),
     );
-    a.add_friend("bob", net.addr_for_a);
-    b.add_friend("alice", net.addr_for_b);
+    a.add_friend(&b, net.addr_for_a);
+    b.add_friend(&a, net.addr_for_b);
     connect(&a, &b, net.addr_for_a);
     sleep_ms(200);
 

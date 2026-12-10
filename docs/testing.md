@@ -105,7 +105,7 @@ The virtual sound card can leak its speaker into its microphone
 | --- | --- |
 | `the_other_side_does_not_hear_its_own_voice_back` | Echo returned to the talker drops by more than 25 dB |
 | `speakers_on_both_sides_do_not_howl` | Both on speakers at 200 % with automatic volume: without cancellation the loop rings above -40 dBFS; with it, below -55 dBFS |
-| `both_can_talk_at_once` | The other side's voice arrives within 3 dB while talking over the echo |
+| `both_can_talk_at_once` | While both talk with echo cancellation on: the other side's voice arrives within ±3 dB, and the talker's own voice comes back at least 20 dB lower than without cancellation |
 
 ### `voice_network.rs` - choppy networks
 
@@ -113,6 +113,18 @@ The virtual sound card can leak its speaker into its microphone
 | --- | --- |
 | `voice_stays_continuous_on_a_lossy_network` | 3 % packet loss: no silent 10 ms block in a continuous tone |
 | `buffer_grows_when_the_delay_varies_more_than_configured` | 120 ms delay variation with a 60 ms buffer: at most 3 silent blocks after adaptation |
+
+### Encryption and presence (unit tests in `audio_turbo_net`)
+
+`secure_tests.rs` drives two session state machines with a fake clock:
+handshake and both directions, crossed handshakes agreeing on one session,
+tampered / replayed / stranger packets dropped, a recorded handshake init
+refused, recovery after a peer restart, re-keying with packets in flight,
+giving up on an offline friend, presence timing. `tests.rs` repeats the
+important ones over real sockets (stranger and wrong key refused, restart
+recovery, friends shown online). In the integration tests every peer has its
+own in-memory key pair; the relay recognises voice and payload-less packets
+by their encrypted size only.
 
 ## Bugs these tests found
 

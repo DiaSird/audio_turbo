@@ -15,8 +15,8 @@
   "friend.add.title": "フレンドを追加",
   "friend.add.name": "名前",
   "friend.add.address": "IP アドレス（ポートは省略可）",
-  "friend.add.vpn_hint": "インターネット越しの場合は Tailscale や WireGuard などの VPN を使い、フレンドの VPN アドレスを入力してください。通信は暗号化されません。",
-  "friend.add.mutual_hint": "相手側でもあなたをフレンドに追加する必要があります。追加されていないとメッセージは無視されます。",
+  "friend.add.vpn_hint": "フレンドの VPN アドレス（Tailscale、WireGuard など）またはインターネット上のアドレスを入力してください。通信はすべてエンドツーエンドで暗号化されます。",
+  "friend.add.mutual_hint": "フレンドにもあなたの鍵（設定 › 接続）で追加してもらう必要があります。追加されていないと、お互いに通信できません。",
   "friend.add.confirm": "フレンドを追加",
   "friend.add.error_name": "名前を入力してください。",
   "friend.add.error_address": "IP アドレスが正しくありません。",
@@ -27,7 +27,7 @@
 
   "welcome.title": "フレンドとチャット",
   "welcome.body": "フレンドを選択してメッセージを送信するか、ボイスチャットを開始してください。",
-  "welcome.vpn": "インターネット越しに接続する場合は VPN（Tailscale、WireGuard など）を使用してください。通信は暗号化されません。",
+  "welcome.vpn": "アドレスと鍵でフレンドを追加します。通信はすべてエンドツーエンドで暗号化され、サーバーは経由しません。",
 
   "chat.placeholder": "メッセージを入力（Enter で送信、Shift+Enter で改行）",
   "chat.send": "送信",
@@ -117,8 +117,8 @@
   "interface.display_name": "表示名",
   "interface.display_name_desc": "メッセージやボイスチャットの招待でフレンドに表示されます。",
 
-  "connection.vpn_title": "VPN の使用を推奨",
-  "connection.vpn_body": "メッセージと音声は暗号化されずに UDP で直接送信されます。インターネット越しの場合は VPN（Tailscale、WireGuard、ZeroTier など）で接続し、VPN アドレスを共有してください。",
+  "connection.vpn_title": "暗号化",
+  "connection.vpn_body": "メッセージ・画像・音声は、Noise プロトコル（WireGuard と同じ方式）でエンドツーエンドに暗号化・認証されます。鍵を登録したフレンドだけがあなたと通信できます。VPN は任意です。直接接続できない環境で役立ちます。",
   "connection.port": "UDP ポート",
   "connection.port_desc": "フレンドはこのポートに接続します。ファイアウォールで許可してください。",
   "connection.apply_restart": "適用して再起動",
@@ -126,7 +126,7 @@
   "connection.your_addresses_desc": "いずれかをフレンドに伝えてください。VPN アドレスには (VPN) と表示されます。",
   "connection.refresh": "更新",
   "connection.direct_title": "直接接続（VPNなし）",
-  "connection.direct_body": "audio_turbo は常にピア・ツー・ピアで接続し、サーバーを経由しません。VPNなしで使う場合は、お互いのインターネット上のアドレスをフレンドに追加してください。アプリがルーターに通り道を開け続けます（UDPホールパンチング）。多くの家庭用ルーターで動作しますが、キャリアグレードNAT（一部のモバイル・光回線）や厳しい社内ファイアウォールの内側では接続できません。また通信は暗号化されません。",
+  "connection.direct_body": "audio_turbo は常にピア・ツー・ピアで接続し、サーバーを経由しません。VPNなしで使う場合は、お互いのインターネット上のアドレスをフレンドに追加してください。アプリがルーターに通り道を開け続けます（UDPホールパンチング）。多くの家庭用ルーターで動作しますが、キャリアグレードNAT（一部のモバイル・光回線）や厳しい社内ファイアウォールの内側では接続できません。",
   "connection.lookup_public": "自分のインターネットアドレスを調べる",
   "connection.lookup_note": "公開STUNサーバー（stun.l.google.com）に、パケットの送信元アドレスを一度だけ問い合わせます。サーバーに接続するのはこの確認のときだけで、メッセージや通話がサーバーを通ることはありません。",
   "connection.lookup_failed": "確認に失敗しました: {error}",
@@ -151,5 +151,19 @@
   "interface.link_previews": "リンクのプレビューを表示",
   "interface.link_previews_desc": "メッセージ内のリンクのタイトルと画像を読み込みます。リンク先のサイトにあなたの IP アドレスが伝わります。",
   "link.open": "ブラウザで開く",
-  "link.copy": "リンクをコピー"
+  "link.copy": "リンクをコピー",
+
+  "friend.add.key": "フレンドの鍵",
+  "friend.add.key_hint": "44文字。フレンドの「設定 › 接続」に表示されています",
+  "friend.add.error_key": "鍵が正しくありません。44文字のコード全体を貼り付けてください。",
+  "friend.add.error_own_key": "これはあなた自身の鍵です。フレンドの鍵を入力してください。",
+  "friend.add.error_duplicate_key": "この鍵のフレンドはすでにリストにいます。",
+  "error.no_key": "先にフレンドの鍵を登録してください（フレンドを右クリック › フレンドを編集）。",
+  "friend.edit": "フレンドを編集",
+  "friend.edit.title": "フレンドを編集",
+  "friend.no_key": "鍵未登録",
+  "connection.key_title": "あなたの鍵",
+  "connection.key_desc": "フレンドがあなたを追加するときに、このコードが必要です。公開しても安全です。秘密鍵はこのPCから外に出ません。",
+  "connection.copy_key": "コピー",
+  "connection.key_copied": "鍵をクリップボードにコピーしました。"
 }

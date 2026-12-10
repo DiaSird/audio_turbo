@@ -1,7 +1,8 @@
 //! Event pumps: engine events, background jobs, user actions and image input.
 
 use super::{
-    Action, App, Body, ChatImage, ChatLine, IMAGE_EXTENSIONS, ImageStatus, LineKind, PreviewState,
+    Action, AddFriend, App, Body, ChatImage, ChatLine, IMAGE_EXTENSIONS, ImageStatus, LineKind,
+    PreviewState,
 };
 use crate::ui::media::{self, Job, Source};
 use crate::ui::settings_view::KeyTarget;
@@ -17,6 +18,18 @@ impl App {
         match action {
             Action::OpenChat(k) => self.open_chat(&k),
             Action::Call(k) => self.start_call(&k),
+            Action::Edit(k) => {
+                if let Some(i) = self.settings.friends.iter().position(|f| f.addr == k) {
+                    let f = &self.settings.friends[i];
+                    self.add_friend = Some(AddFriend {
+                        name: f.name.clone(),
+                        addr: f.addr.clone(),
+                        key: f.public_key.clone(),
+                        editing: Some(i),
+                        error: None,
+                    });
+                }
+            }
             Action::Remove(k) => {
                 if self
                     .call_state()
@@ -137,9 +150,9 @@ impl App {
                 Job::Outgoing { key, data, image } => {
                     let texture = ctx.load_texture("chat-image", image, TextureOptions::LINEAR);
                     let result = match &self.engine {
-                        Some(engine) => {
-                            resolve(&key).and_then(|addr| engine.send_image(addr, data.clone()))
-                        }
+                        Some(engine) => self
+                            .reachable(&key)
+                            .and_then(|addr| engine.send_image(addr, data.clone())),
                         None => Err(anyhow::anyhow!(self.i18n.t("status.offline").to_owned())),
                     };
                     let status = match &result {

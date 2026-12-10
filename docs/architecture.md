@@ -11,7 +11,7 @@ graph TD
     gui["<b>audio_turbo</b> (crates/gui)<br/>egui window, i18n, images, link previews"]
     engine["<b>audio_turbo_core</b> (crates/core/engine)<br/>Engine facade, Settings"]
     audio["<b>audio_turbo_audio</b> (crates/core/audio)<br/>devices, streams, audio thread, hotkeys"]
-    net["<b>audio_turbo_net</b> (crates/core/net)<br/>UDP socket, call signalling"]
+    net["<b>audio_turbo_net</b> (crates/core/net)<br/>UDP socket, Noise encryption,<br/>call signalling, presence"]
     protocol["<b>audio_turbo_protocol</b> (crates/core/protocol)<br/>packet codec, jitter buffer, image transfer"]
     dsp["<b>audio_turbo_dsp</b> (crates/core/dsp)<br/>filters, AGC, limiter, gate, resampler"]
 
@@ -28,11 +28,12 @@ graph TD
 | Crate | Responsibility | Does not know about |
 | --- | --- | --- |
 | `audio_turbo_dsp` | Pure signal processing on `f32` frames. No I/O, no threads. | devices, network |
-| `audio_turbo_protocol` | Byte layout of packets, reordering of voice frames, chunked image transfer state machine. No sockets. | devices, sockets |
+| `audio_turbo_protocol` | Byte layout of envelopes and packets, reordering of voice frames, chunked image transfer state machine. No sockets. | devices, sockets |
 | `audio_turbo_audio` | Sound cards (cpal/WASAPI), the real-time audio thread, global hotkeys, the state shared with the network. | sockets, UI |
-| `audio_turbo_net` | The UDP socket, the call state machine, sending and receiving threads. | sound cards, UI |
-| `audio_turbo_core` | `Engine`: starts and stops everything, applies `Settings`. The only API the GUI uses. | egui |
+| `audio_turbo_net` | The UDP socket, encrypted sessions (`crypto.rs`, `secure.rs`: pure state, no I/O), presence, the call state machine, sending and receiving threads. | sound cards, UI |
+| `audio_turbo_core` | `Engine`: starts and stops everything, applies `Settings`; stores the key pair (`identity.rs`). The only API the GUI uses. | egui |
 | `audio_turbo` | The window. Turns user input into `Settings` changes and `Engine` calls, and `NetEvent`s into UI. | cpal, sockets |
+| `xtask` | `cargo xtask --patch/--minor/--major -m "message"`: version bump, commit, tag, push. | everything else |
 
 Rules that hold across all crates:
 
@@ -71,8 +72,8 @@ graph LR
 | --- | --- | --- |
 | cpal callbacks | driven by the sound card | copy samples between the device and the ring buffers only; never block |
 | `audio` | every few ms | resample, run the DSP chains, cut 10 ms frames, feed the jitter buffer output to the speaker, poll devices every 1.5 s, reopen broken streams |
-| `net-voice` | blocks on the voice channel | wrap each frame in a `Voice` packet with a sequence number and send it to the call peer |
-| `net-recv` | blocks on the socket with a timeout | drop packets from unknown IPs, decode, run the call state machine, push voice into the jitter buffer, resend image chunks, send keepalives |
+| `net-voice` | blocks on the voice channel | wrap each frame in a `Voice` packet with a sequence number, encrypt and send it to the call peer |
+| `net-recv` | blocks on the socket with a timeout | answer handshakes, decrypt (dropping strangers, forgeries and replays), retry handshakes, decode, run the call state machine, push voice into the jitter buffer, resend image chunks, send keepalives |
 | `hotkey` | polls the keyboard/mouse | push-to-talk / toggle key state, key capture for the settings page |
 | UI | every frame | draw, call `Engine::apply(&settings)` (cheap when nothing changed), drain `NetEvent`s |
 

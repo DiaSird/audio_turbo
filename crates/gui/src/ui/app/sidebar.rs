@@ -20,7 +20,7 @@ impl App {
             let (status, color) = match (&self.engine, &call) {
                 (None, _) => (self.i18n.t("status.offline"), TEXT_DIM),
                 (Some(_), CallState::Active(_)) => (self.i18n.t("status.in_voice"), IN_CALL),
-                _ => (self.i18n.t("status.online"), ONLINE),
+                _ => (self.i18n.t("status.online"), GREEN),
             };
             w::avatar(ui, &self.settings.display_name, 44.0, Some(color));
             ui.vertical(|ui| {
@@ -110,7 +110,12 @@ impl App {
                 (self.i18n.t("call.ringing").to_owned(), ONLINE)
             }
             _ if addr.is_none() => (self.i18n.t("friend.bad_address").to_owned(), RED),
-            _ => (f.addr.clone(), TEXT_DIM),
+            _ if f.key().is_none() => (self.i18n.t("friend.no_key").to_owned(), RED),
+            // Presence, as on Steam: every friend is pinged every few seconds.
+            _ if self.engine.as_ref().is_some_and(|e| e.is_online(f)) => {
+                (self.i18n.t("status.online").to_owned(), GREEN)
+            }
+            _ => (self.i18n.t("status.offline").to_owned(), TEXT_DIM),
         };
         let name_color = if in_this_call { IN_CALL } else { TEXT };
         let unread = self.chats.get(&f.addr).map_or(0, |c| c.unread);
@@ -160,12 +165,19 @@ impl App {
                 action = Some(Action::OpenChat(f.addr.clone()));
                 ui.close();
             }
-            let can_call = self.engine.is_some() && *call == CallState::Idle && addr.is_some();
+            let can_call = self.engine.is_some()
+                && *call == CallState::Idle
+                && addr.is_some()
+                && f.key().is_some();
             if ui
                 .add_enabled(can_call, egui::Button::new(self.i18n.t("call.start")))
                 .clicked()
             {
                 action = Some(Action::Call(f.addr.clone()));
+                ui.close();
+            }
+            if ui.button(self.i18n.t("friend.edit")).clicked() {
+                action = Some(Action::Edit(f.addr.clone()));
                 ui.close();
             }
             ui.separator();

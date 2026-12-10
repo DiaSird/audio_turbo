@@ -1,5 +1,6 @@
 //! User settings, persisted as JSON in `%APPDATA%\audio_turbo\settings.json`.
 
+use crate::net::PublicKey;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -60,6 +61,17 @@ pub struct Friend {
     pub name: String,
     /// `"ip"` or `"ip:port"`, e.g. `100.64.0.2` or `100.64.0.2:47015`.
     pub addr: String,
+    /// The friend's public key code ([`PublicKey::to_code`]). Empty for
+    /// friends saved by older versions: they cannot be reached until set.
+    #[serde(default)]
+    pub public_key: String,
+}
+
+impl Friend {
+    /// The parsed public key, if one is set and valid.
+    pub fn key(&self) -> Option<PublicKey> {
+        PublicKey::from_code(&self.public_key).ok()
+    }
 }
 
 /// All user settings. Missing fields fall back to their defaults when loading.
@@ -198,5 +210,10 @@ mod tests {
         let partial: Settings = serde_json::from_str(r#"{"output_gain":1.5}"#).unwrap();
         assert_eq!(partial.output_gain, 1.5);
         assert_eq!(partial.language, Language::English);
+        // Friends saved before encryption have no key.
+        let old: Settings =
+            serde_json::from_str(r#"{"friends":[{"name":"a","addr":"10.0.0.1"}]}"#).unwrap();
+        assert_eq!(old.friends[0].public_key, "");
+        assert_eq!(old.friends[0].key(), None);
     }
 }

@@ -15,3 +15,5 @@ audio_turbo_audio.workspace = true
 audio_turbo_dsp.workspace = true
 audio_turbo_protocol.workspace = true
 crossbeam-channel.workspace = true
+base64.workspace = true
+snow.workspace = true

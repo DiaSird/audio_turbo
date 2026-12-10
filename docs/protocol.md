@@ -1,42 +1,127 @@
 # Network protocol
 
 Everything travels over one UDP socket (default port `47015`) directly
-between the two PCs: peer to peer, with no server in between, no handshake
-and no encryption of its own. Over the internet, either connect through a
-VPN such as Tailscale or WireGuard (recommended: encrypted, works behind any
-router), or use a [direct connection](#direct-connection-without-a-vpn).
+between the two PCs: peer to peer, with no server in between. Every packet
+is **encrypted and authenticated** with the Noise protocol, the construction
+WireGuard uses (see [Encryption](#encryption)). Over the internet, either use
+a [direct connection](#direct-connection-without-a-vpn) or a VPN such as
+Tailscale (useful where direct connections are blocked).
 
 ## Who may talk to us
 
+A friend entry is an address **and a public key**. Only a peer that proves it
+holds the private half of that key, from that friend's IP address, can set up
+a session; everything else is dropped without an answer.
+
 ```mermaid
 flowchart LR
-    dg["datagram from IP:port"] --> known{"IP in the<br/>friend list?"}
-    known -- no --> drop1["drop silently"]
-    known -- yes --> magic{"starts with 'AT'<br/>and version = 2?"}
-    magic -- no --> drop2["drop silently"]
-    magic -- yes --> decode{"payload valid<br/>for its type?"}
-    decode -- no --> drop3["drop silently"]
+    dg["datagram from IP:port"] --> env{"'AT', version 3,<br/>known envelope kind?"}
+    env -- no --> drop1["drop silently"]
+    env -- "handshake init" --> hs{"key is a friend's,<br/>from that friend's IP,<br/>timestamp newer?"}
+    hs -- no --> drop2["drop silently"]
+    hs -- yes --> resp["answer, new session"]
+    env -- transport --> open{"session index known<br/>and tag verifies?"}
+    open -- "no" --> rec["drop; maybe start a<br/>handshake (peer restarted)"]
+    open -- "already seen" --> drop3["drop (replay)"]
+    open -- yes --> decode{"packet valid<br/>for its type?"}
+    decode -- no --> drop4["drop silently"]
     decode -- yes --> handle["handle packet"]
 ```
 
-* Friends are matched by **IP only**. The port may differ, because NATs and
-  VPNs rewrite the source port; replies go to the address the packet came
-  from.
+* The IP must match the friend entry; the **port** may differ, because NATs
+  and VPNs rewrite the source port. Replies go to the address the last
+  authenticated packet came from.
 * During a call the peer's address is updated from every packet that comes
   in (`follow_peer`), so a NAT rebinding in the middle of a call does not cut
   the audio.
 
-## Packet format
+## Encryption
 
-Every packet starts with the same 4-byte header. All integers are
-little-endian.
+Each installation creates a Curve25519 key pair on first start and keeps the
+private key in `%APPDATA%\audio_turbo\identity.key` (separate from
+`settings.json`, so sharing the settings never leaks it). The public key is
+shown as a 44-character code in *Settings › Connection*; friends paste it
+into the friend dialog once. A damaged key file stops the app instead of
+being replaced, since a new key would make every friend reject us.
+
+**Protocol:** `Noise_IK_25519_ChaChaPoly_BLAKE2s` (the `snow` crate), the
+pattern WireGuard uses. IK fits because the initiator already knows the
+responder's public key from the friend list: one round trip authenticates
+both sides and agrees on fresh session keys (forward secrecy: a key stolen
+later does not decrypt recorded calls). The prologue `audio_turbo protocol 3`
+binds the handshake to this protocol.
+
+```mermaid
+sequenceDiagram
+    participant A as Alice
+    participant B as Bob
+    Note over A: wants to send, no session yet:<br/>packet waits in a short queue
+    A->>B: Init(index iA, ephemeral, Alice's key encrypted, timestamp)
+    Note over B: Alice is a friend, from her IP,<br/>timestamp newer than the last one
+    B->>A: Response(index iB, echo of iA, ephemeral)
+    Note over A,B: both derive the same two session keys
+    A->>B: Transport(to iB, nonce 0, encrypted packet)
+    B->>A: Transport(to iA, nonce 0, encrypted packet)
+```
+
+### Envelopes
+
+Every datagram is one of three envelopes. Only this header is readable on the
+network; the packet inside a transport envelope is not.
+
+```text
+common   [ 'A' 'T' | version 3 | kind ]
+init     [ common | sender index u32 | Noise message 1 (32 e + 48 s + 24 timestamp) ]
+response [ common | sender index u32 | receiver index u32 | Noise message 2 (48) ]
+transport[ common | receiver index u32 | nonce u64 | ciphertext | tag 16 ]
+```
+
+* **Indices** are random numbers each side picks per session. A receiver
+  finds the session by its own index, without trying keys or trusting the
+  sender's address.
+* **Nonces** count up from 0 per session and are sent explicitly, because
+  UDP loses and reorders packets. The first 16 header bytes are
+  authenticated together with the ciphertext.
+* **Replays** are rejected with a 1024-packet sliding window (as in WireGuard,
+  RFC 6479); a duplicate is dropped without reaction.
+* **Size:** a transport envelope adds 32 bytes. The largest sealed packet
+  (a chat message with the longest name) is 1101 bytes, below the 1232-byte
+  UDP payload that fits the IPv6 minimum MTU of 1280.
+
+### Session rules
+
+| Rule | Value | Why |
+| --- | --- | --- |
+| Packets waiting for a handshake | up to 64; voice frames and keepalives never wait | voice is stale once a session exists |
+| Unanswered init is resent | after 1 s (with a fresh ephemeral key) | lost handshake packets |
+| Handshake given up | after 5 s | offline friends are not retried forever |
+| New handshake | after 120 s of a session | fresh keys during long calls |
+| Session no longer used | after 180 s | limits what one key protects |
+| Previous session | kept until replaced | packets in flight during a re-key still open |
+| Crossed inits (both start at once) | the side with the smaller public key keeps its own | both would otherwise end up with different sessions |
+| Transport packet no session opens | start a handshake, at most once per second | the peer restarted and lost its keys |
+| Init timestamp not newer than the last | ignored | a recorded init cannot be replayed |
+
+## Presence (online / offline)
+
+Every friend is sent a hole-punching keepalive every 10 s (see
+[below](#direct-connection-without-a-vpn)). Since it is encrypted, a friend
+whose packets keep arriving has proved it is running with the right key. A
+friend counts as **online** while an authenticated packet arrived within the
+last 25 s, and is shown in green; otherwise **offline**, in grey. A friend
+whose key is not set yet is shown as "No key set".
+
+## Packets
+
+Inside a transport envelope travels one packet. Every packet starts with the
+same 4-byte header. All integers are little-endian.
 
 ```text
  0       1       2         3          4 ...
 +-------+-------+---------+----------+---------------------------+
 |  'A'  |  'T'  | version |   type   |  payload (type specific)  |
 +-------+-------+---------+----------+---------------------------+
-                    2       1 .. 10
+                    3       1 .. 10
 ```
 
 | Type | Name | Payload | Size |
@@ -52,8 +137,8 @@ little-endian.
 | 9 | `ImageAck` | `id: u32` | 8 B |
 | 10 | `ImageNack` | `id: u32`, then up to 200 missing indices (`u32` each) | ≤ 808 B |
 
-Text that is too long is cut at a UTF-8 character boundary. No packet is
-larger than about 1.1 kB, so nothing is fragmented even on VPN links with an
+Text that is too long is cut at a UTF-8 character boundary. Sealed, no packet
+is larger than 1101 bytes, so nothing is fragmented even on VPN links with an
 MTU of 1280 bytes.
 
 ### Voice packet
@@ -61,7 +146,7 @@ MTU of 1280 bytes.
 ```text
  0    2    3    4            8                                        968
 +----+----+----+------------+------------------------------------------+
-| AT | 02 | 07 |  seq (u32) |  480 samples, i16 LE, 48 kHz mono, 10 ms |
+| AT | 03 | 07 |  seq (u32) |  480 samples, i16 LE, 48 kHz mono, 10 ms |
 +----+----+----+------------+------------------------------------------+
 ```
 
@@ -70,11 +155,11 @@ MTU of 1280 bytes.
   [jitter buffer](audio-pipeline.md#jitter-buffer-and-playback)).
 * Frames closed by the noise gate or the transmit key are not sent. `seq`
   only counts frames that are sent.
-* 100 packets/s × 968 B ≈ 0.77 Mbit/s of UDP payload per direction.
+* 100 packets/s × 1000 B (sealed) = 0.8 Mbit/s of UDP payload per direction.
 
-**Version 2** changed the voice frame from 20 ms of 16 kHz (version 1) to
-10 ms of 48 kHz, for full-band audio and because RNNoise works on 480-sample
-frames at 48 kHz. Version 1 and version 2 peers silently ignore each other.
+**Versions:** version 2 changed the voice frame from 20 ms of 16 kHz to
+10 ms of 48 kHz. **Version 3** encrypts everything. Peers of different
+versions silently ignore each other.
 
 ## Call signalling
 
@@ -206,16 +291,18 @@ sequenceDiagram
     RB->>RA: (opens a mapping for Alice)
     RA->>A: delivered: the mapping is open
     Note over A,B: From now on packets flow directly in both directions
-    loop every 15 s
+    loop every 10 s
         A->>B: Keepalive (keeps the mappings open)
         B->>A: Keepalive
     end
 ```
 
 * Every friend is sent a `Keepalive` right after the friend list changes and
-  then every 15 s (`PUNCH_INTERVAL`), from the main socket. Routers forget
-  idle mappings after 30 s or more. Receivers ignore a `Keepalive` that is
-  not part of a call, so this needs no protocol change.
+  then every 10 s (`PUNCH_INTERVAL`), from the main socket. Routers forget
+  idle mappings after 30 s or more. The first one starts the encrypted
+  session (the handshake init is the packet that opens the mapping), and the
+  keepalives double as the [presence](#presence-online--offline) ping.
+  Outside a call the receiver does nothing else with a `Keepalive`.
 * **Finding your internet address.** *Settings › Connection › Find my
   internet address* sends one STUN binding request (RFC 5389) from the main
   socket to `stun.l.google.com:19302` and shows the address and port the
@@ -226,7 +313,6 @@ sequenceDiagram
   public port for every destination.
 * **Does not work** behind carrier-grade NAT (some mobile and fiber
   providers), symmetric NATs, or firewalls that block UDP; use a VPN there.
-  The traffic is not encrypted.
 
 ## Image transfer
 

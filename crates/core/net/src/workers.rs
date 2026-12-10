@@ -20,12 +20,16 @@ pub(crate) fn recv_loop(inner: Arc<Inner>) {
             && let Some(addr) = inner.handle_stun(&buf[..n])
         {
             let _ = inner.events.send(NetEvent::PublicAddress(addr));
-        } else if let Ok((n, from)) = received
-            && inner.allowed.lock().contains(&from.ip())
-            && let Some(pkt) = Packet::decode(&buf[..n])
-        {
-            inner.handle(pkt, from);
+        } else if let Ok((n, from)) = received {
+            // Strangers, forgeries and replays open to nothing.
+            let opened = inner.secure.lock().open(&buf[..n], from, Instant::now());
+            inner.transmit(opened.send);
+            if let Some(pkt) = opened.packet.as_deref().and_then(Packet::decode) {
+                inner.handle(pkt, from);
+            }
         }
+        let retries = inner.secure.lock().tick(Instant::now());
+        inner.transmit(retries);
         inner.tick(&mut last_keepalive);
         if inner.punch_now.swap(false, Ordering::Relaxed) {
             last_punch = None;

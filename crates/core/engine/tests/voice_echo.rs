@@ -94,11 +94,13 @@ fn speakers_on_both_sides_do_not_howl() {
     );
 }
 
-#[test]
-fn both_can_talk_at_once() {
-    let _g = serial();
-    // Processing off, so levels are comparable; only echo cancellation on.
-    let (a, b) = call(|_| {}, |s| s.echo_cancel = true);
+/// Alice talks for 8 s; after 4 s Bob talks over her for 3 s while his
+/// speaker leaks Alice's voice into his microphone. Returns how much of
+/// Bob's voice reached Alice, and the level of everything else she heard
+/// meanwhile (her own voice coming back), relative to her voice, in dB.
+fn double_talk(echo_cancel: bool) -> (f64, f32) {
+    // Processing off, so levels are comparable.
+    let (a, b) = call(|_| {}, |s| s.echo_cancel = echo_cancel);
     b.set_echo(80, -6.0);
     let alice = babble(3, WIRE_RATE, 8.0, -20.0);
     let bob = babble(9, WIRE_RATE, 3.0, -20.0);
@@ -117,7 +119,7 @@ fn both_can_talk_at_once() {
     let heard = a.heard();
     let start = at as usize + offset;
     let probe = &bob[RATE / 2..RATE * 3 / 4];
-    let (lag, corr) = best_lag(&heard, probe, start + RATE / 2, start + RATE * 9 / 10);
+    let (lag, _) = best_lag(&heard, probe, start + RATE / 2, start + RATE * 9 / 10);
     let begin = lag - RATE / 2;
     let got = &heard[begin..begin + bob.len()];
     let dot: f64 = got
@@ -126,12 +128,41 @@ fn both_can_talk_at_once() {
         .map(|(&g, &x)| f64::from(g) * f64::from(x))
         .sum();
     let energy: f64 = bob.iter().map(|&x| f64::from(x).powi(2)).sum();
-    let gain_db = 20.0 * (dot / energy).log10();
+    let bob_db = 20.0 * (dot / energy).log10();
+
+    // Alice's voice comes back with a fixed delay. Find it in the first
+    // second, before Bob's canceller has learned the echo path.
+    let probe = &alice[RATE / 5..RATE * 9 / 20];
+    let (back_lag, _) = best_lag(&heard, probe, at as usize, at as usize + RATE);
+    let delay = back_lag - at as usize - RATE / 5;
+    // Then measure how much of her voice comes back while Bob talks: what
+    // the far end hears of itself during double talk.
+    let seg = offset + RATE / 2..offset + bob.len() - RATE / 2;
+    let (mut dot, mut energy) = (0.0_f64, 0.0_f64);
+    for i in seg {
+        let x = f64::from(alice[i]);
+        dot = f64::from(heard[at as usize + i + delay]).mul_add(x, dot);
+        energy = x.mul_add(x, energy);
+    }
+    let back_db = (20.0 * (dot / energy).abs().max(1e-6).log10()) as f32;
+    (bob_db, back_db)
+}
+
+#[test]
+fn both_can_talk_at_once() {
+    let _g = serial();
+    let (_, back_off) = double_talk(false);
+    let (gain_db, back_db) = double_talk(true);
     println!(
-        "  Bob's voice reached Alice at {gain_db:+.1} dB during double talk (correlation {corr:.2})"
+        "  during double talk: Bob's voice reached Alice at {gain_db:+.1} dB; \
+         her own voice came back at {back_off:+.1} dB without, {back_db:+.1} dB with echo cancellation"
     );
     assert!(
         gain_db.abs() < 3.0,
         "Bob's voice changed by {gain_db:+.1} dB"
+    );
+    assert!(
+        back_db < back_off - 20.0,
+        "own voice came back at {back_db:+.1} dB (without: {back_off:+.1} dB)"
     );
 }

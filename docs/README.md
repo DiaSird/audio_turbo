@@ -19,15 +19,17 @@ connect directly by IP address (over a VPN or LAN). There is no server.
 | Item | Value |
 | --- | --- |
 | Transport | UDP, default port `47015` |
+| Encryption | Noise `IK_25519_ChaChaPoly_BLAKE2s` (as WireGuard), re-keyed every 2 min |
+| Presence | encrypted ping every 10 s; online while heard within 25 s |
 | Voice format on the wire | 48 kHz, mono, 16-bit PCM, uncompressed |
-| Frame length | 10 ms (480 samples, 968-byte datagram) |
+| Frame length | 10 ms (480 samples, 1000-byte encrypted datagram) |
 | Voice bandwidth | about 0.8 Mbit/s per direction (100 packets/s) |
 | Default jitter buffer | 60 ms (prefill = 60 / 10 + 1 = 7 frames), grows by up to 200 ms on bad networks |
 | Volume range | 0 – 500 % for microphone and speaker |
 | Automatic volume target | -20 dBFS speech, +30 dB / -15 dB gain range |
-| Protocol version | 2 (incompatible with version 1, which used 20 ms of 16 kHz) |
+| Protocol version | 3 (encrypted; incompatible with versions 1 and 2) |
 | Largest image | 4 MiB, sent in 1024-byte chunks |
-| Largest datagram | about 1.1 kB, so VPN links with MTU 1280 do not fragment |
+| Largest datagram | 1101 bytes (limit 1232), so VPN links with MTU 1280 do not fragment |
 
 ## Design goals
 

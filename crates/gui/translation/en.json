@@ -15,8 +15,8 @@
   "friend.add.title": "Add a Friend",
   "friend.add.name": "Name",
   "friend.add.address": "IP address (port optional)",
-  "friend.add.vpn_hint": "Over the internet, use a VPN such as Tailscale or WireGuard and enter your friend's VPN address. Traffic is not encrypted.",
-  "friend.add.mutual_hint": "Your friend must also add you, otherwise your messages are ignored.",
+  "friend.add.vpn_hint": "Use your friend's VPN address (Tailscale, WireGuard, ...) or their internet address. Everything is encrypted end to end.",
+  "friend.add.mutual_hint": "Your friend must also add you with your key (Settings › Connection), otherwise you cannot reach each other.",
   "friend.add.confirm": "Add Friend",
   "friend.add.error_name": "Please enter a name.",
   "friend.add.error_address": "Invalid IP address.",
@@ -27,7 +27,7 @@
 
   "welcome.title": "Friends & Chat",
   "welcome.body": "Select a friend to send a message or start a voice chat.",
-  "welcome.vpn": "Connecting over the internet? Use a VPN (Tailscale, WireGuard, ...) — traffic is not encrypted.",
+  "welcome.vpn": "Add friends with their address and key. Everything is encrypted end to end; no server is involved.",
 
   "chat.placeholder": "Type a message (Enter to send, Shift+Enter for a new line)",
   "chat.send": "Send",
@@ -117,8 +117,8 @@
   "interface.display_name": "Display Name",
   "interface.display_name_desc": "Shown to your friends in messages and voice chat invites.",
 
-  "connection.vpn_title": "VPN recommended",
-  "connection.vpn_body": "Messages and voice are sent directly over UDP without encryption. Across the internet, connect through a VPN (Tailscale, WireGuard, ZeroTier, ...) and share your VPN address.",
+  "connection.vpn_title": "Encryption",
+  "connection.vpn_body": "Messages, images and voice are encrypted and authenticated end to end with the Noise protocol (the same construction as WireGuard). Only friends whose key you entered can talk to you. A VPN is optional; it helps where direct connections are blocked.",
   "connection.port": "UDP Port",
   "connection.port_desc": "Your friends connect to this port. Allow it in your firewall.",
   "connection.apply_restart": "Apply and Restart",
@@ -126,7 +126,7 @@
   "connection.your_addresses_desc": "Give one of these to your friends. VPN addresses are marked (VPN).",
   "connection.refresh": "Refresh",
   "connection.direct_title": "Direct connection (no VPN)",
-  "connection.direct_body": "audio_turbo always connects peer to peer: no server is involved. Without a VPN, both of you add each other's internet address as a friend; the app keeps a path open through your routers (UDP hole punching). This works with most home routers, but not behind carrier-grade NAT (some mobile and fiber providers) or strict company firewalls, and the traffic is not encrypted.",
+  "connection.direct_body": "audio_turbo always connects peer to peer: no server is involved. Without a VPN, both of you add each other's internet address as a friend; the app keeps a path open through your routers (UDP hole punching). This works with most home routers, but not behind carrier-grade NAT (some mobile and fiber providers) or strict company firewalls.",
   "connection.lookup_public": "Find my internet address",
   "connection.lookup_note": "Asks a public STUN server (stun.l.google.com) once which address your packets come from. Only this lookup contacts the server; messages and calls never pass through it.",
   "connection.lookup_failed": "Lookup failed: {error}",
@@ -151,5 +151,19 @@
   "interface.link_previews": "Show Link Previews",
   "interface.link_previews_desc": "Loads the title and image of links in messages. The linked site can see your IP address.",
   "link.open": "Open in Browser",
-  "link.copy": "Copy Link"
+  "link.copy": "Copy Link",
+
+  "friend.add.key": "Friend's key",
+  "friend.add.key_hint": "44 characters, shown in your friend's Settings › Connection",
+  "friend.add.error_key": "Invalid key. Paste the whole 44-character code.",
+  "friend.add.error_own_key": "This is your own key. Enter your friend's key.",
+  "friend.add.error_duplicate_key": "A friend with this key is already in your list.",
+  "error.no_key": "Enter this friend's key first: right-click the friend › Edit Friend.",
+  "friend.edit": "Edit Friend",
+  "friend.edit.title": "Edit Friend",
+  "friend.no_key": "No key set",
+  "connection.key_title": "Your key",
+  "connection.key_desc": "Friends need this code to add you. It is public; your private key never leaves this PC.",
+  "connection.copy_key": "Copy",
+  "connection.key_copied": "Key copied to the clipboard."
 }

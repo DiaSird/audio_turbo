@@ -30,7 +30,9 @@ Requires Rust 1.88 or later (edition 2024) and Windows 10/11.
 cargo run --release
 ```
 
-Settings are stored in `%APPDATA%\audio_turbo\settings.json`.
+Settings are stored in `%APPDATA%\audio_turbo\settings.json`, and this
+PC's private key in `%APPDATA%\audio_turbo\identity.key` (keep it private;
+deleting it creates a new key, and friends must then enter the new one).
 
 On first start Windows Firewall asks whether `audio_turbo.exe` may use the
 network. Allow at least private networks, otherwise friends cannot reach you.
@@ -39,15 +41,20 @@ network. Allow at least private networks, otherwise friends cannot reach you.
 
 1. Open **Settings › Connection** (gear icon) and note one of **Your
    addresses**. Addresses from the VPN range are marked `(VPN)`.
-2. Click **+** next to *Friends*, enter your friend's name and IP address
-   (port optional, default `47015`). Your friend does the same with your
-   address — packets from addresses that are not in the friend list are
-   ignored.
-3. Click a friend to open a chat tab, type a message and press **Enter**
+2. Click **+** next to *Friends*, enter your friend's name, IP address
+   (port optional, default `47015`) and **key** (the 44-character code from
+   your friend's *Settings › Connection › Your key*, with a **Copy** button).
+   Your friend does the same with your address and key; nobody else can talk
+   to you. Friends saved by older versions show *No key set*: right-click ›
+   **Edit Friend** to add the key.
+3. Friends show **Online** (green) while their app is running and reachable,
+   otherwise **Offline** (grey), like on Steam. Every friend is pinged every
+   10 s.
+4. Click a friend to open a chat tab, type a message and press **Enter**
    (**Shift+Enter** inserts a new line).
-4. To send an image, press **Ctrl+V** with an image on the clipboard, drop an
+5. To send an image, press **Ctrl+V** with an image on the clipboard, drop an
    image file onto the window, or click the image button next to **Send**.
-5. Click **Start Voice Chat**. Your friend gets an invite and can accept or
+6. Click **Start Voice Chat**. Your friend gets an invite and can accept or
    decline. The active voice chat is docked at the bottom of the friends list,
    with level meters, a mute button and **Leave Voice Chat**.
 
@@ -66,12 +73,17 @@ The voice chat panel shows how many voice packets were sent and received.
 Peers are matched by IP address, and a call follows the UDP source port the
 peer actually uses, so VPNs and NATs that rewrite ports are supported.
 
-### Why a VPN?
+### Encryption
 
-Messages and voice are sent as plain UDP datagrams **without encryption**.
-On a LAN that is usually fine. Across the internet, put both machines on a VPN
-(Tailscale, WireGuard, ZeroTier, ...) and use the VPN addresses. This also
-avoids opening ports on your router.
+Messages, images and voice are **encrypted and authenticated end to end**
+with the Noise protocol (`Noise_IK_25519_ChaChaPoly_BLAKE2s`, the
+construction WireGuard uses). The algorithms are public, as they should be:
+the security rests on the private key alone. Only friends whose key you
+entered can set up a session with you. See
+[docs/protocol.md](docs/protocol.md#encryption).
+
+A VPN (Tailscale, WireGuard, ZeroTier, ...) is optional. It helps where a
+direct connection is blocked, and avoids opening ports on your router.
 
 ### Direct connection without a VPN
 
@@ -80,7 +92,7 @@ Without a VPN, both friends add each other's **internet** address
 (*Settings › Connection › Find my internet address* shows yours). The app
 then keeps a path open through both home routers (UDP hole punching). This
 works with most home routers, but not behind carrier-grade NAT (some mobile
-and fiber providers) or strict firewalls, and the traffic is not encrypted.
+and fiber providers) or strict firewalls.
 See [docs/protocol.md](docs/protocol.md#direct-connection-without-a-vpn).
 
 ## Voice settings
@@ -90,7 +102,7 @@ See [docs/protocol.md](docs/protocol.md#direct-connection-without-a-vpn).
 | Voice Input / Output Device | *Windows default device* follows the system default. A specific device can be chosen; if it is unplugged the default is used until it returns. Each device shows its detected type (Speakers, Headphones, Headset, Microphone). |
 | Microphone / Output Volume | 0–500 % in-app gain, followed by a limiter so loud settings do not clip. The Windows volume mixer is never changed, so meeting apps are not affected. |
 | Automatic Volume | Keeps speech at a constant loudness, on your microphone and on the voice you hear, even when the talker moves away from the microphone. On by default. |
-| Echo Cancellation | Removes the other person's voice that your microphone picks up from your speakers, so nobody hears themselves and the call does not howl. On by default. |
+| Echo Cancellation | Removes the other person's voice that your microphone picks up from your speakers, so nobody hears themselves and the call does not howl, also while both talk at once. On by default. |
 | Call Sounds | A short chime when a voice chat starts and ends. |
 | Voice Enhancement | High-pass filter, neural noise suppression (RNNoise) and a presence boost that make cheap earphone microphones sound clear. On by default. |
 | Test Microphone | Plays your own voice back (after processing and threshold). |
@@ -206,10 +218,25 @@ lints, warnings are errors), the tests, a GUI-less build of the core library
 and a release build on Windows, and uploads `audio_turbo.exe` as the
 `audio_turbo-windows-x64` artifact.
 
+## Releasing
+
+```sh
+cargo xtask --patch -m "message"   # 0.1.0 -> 0.1.1
+cargo xtask --minor -m "message"   # 0.1.0 -> 0.2.0
+cargo xtask --major -m "message"   # 0.1.0 -> 1.0.0
+cargo xtask --patch -m "message" --dry-run   # show what would happen
+```
+
+On a clean `main`, this bumps the workspace version in `Cargo.toml` (and
+`Cargo.lock`), commits it with the message, tags `vX.Y.Z` and pushes both.
+The tag starts `.github/workflows/release.yml`, which tests, builds and
+publishes a GitHub release with `audio_turbo-vX.Y.Z-windows-x64.zip` and the
+message as release notes.
+
 ## Limitations
 
 - One-to-one voice chat (one call at a time).
-- No encryption — use a VPN across the internet.
+- Friends share keys by copy and paste; there is no key server.
 - NAT traversal by hole punching only — no relay, so carrier-grade or
   symmetric NAT needs a VPN.
 - Chat history is kept in memory only.

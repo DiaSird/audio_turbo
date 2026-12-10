@@ -1,12 +1,12 @@
 //! State shared by the network threads and the helpers that change it.
 
+use crate::secure::{Datagrams, Secure};
 use crate::{CallState, EndReason, NetEvent};
 use audio_turbo_audio::Shared;
 use audio_turbo_protocol::Packet;
 use audio_turbo_protocol::transfer::{Action, Transfers};
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
-use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -34,7 +34,8 @@ pub(crate) struct Inner {
     pub(crate) shared: Arc<Shared>,
     /// Call state and the time of the last activity from the peer.
     pub(crate) call: Mutex<(CallState, Instant)>,
-    pub(crate) allowed: Mutex<HashSet<IpAddr>>,
+    /// Encryption sessions; also decides who is a friend.
+    pub(crate) secure: Mutex<Secure>,
     pub(crate) events: Sender<NetEvent>,
     pub(crate) stop: Arc<AtomicBool>,
     pub(crate) display_name: Mutex<String>,
@@ -52,9 +53,25 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
+    /// Encrypts and sends a packet to a friend.
+    ///
+    /// Voice frames and keepalives are not kept for a session that is still
+    /// being set up; everything else is sent once it is.
     pub(crate) fn send(&self, p: &Packet, to: SocketAddr) -> anyhow::Result<()> {
-        self.socket.send_to(&p.encode(), to)?;
+        let queue = !matches!(p, Packet::Voice { .. } | Packet::Keepalive);
+        let out = self
+            .secure
+            .lock()
+            .seal(&p.encode(), to, queue, Instant::now())?;
+        self.transmit(out);
         Ok(())
+    }
+
+    /// Sends datagrams produced by [`Secure`]. Call without holding its lock.
+    pub(crate) fn transmit(&self, out: Datagrams) {
+        for (d, to) in out {
+            let _ = self.socket.send_to(&d, to);
+        }
     }
 
     /// Sends many packets without flooding the link.

@@ -3,7 +3,7 @@
 
 use crate::audio::{self, AudioCmd, DeviceList, Shared, VirtualMic, VirtualSpeaker};
 use crate::hotkey::{self, HotkeyState};
-use crate::net::{self, CallState, Net, NetEvent};
+use crate::net::{self, CallState, Identity, Net, NetEvent, PublicKey};
 use crate::settings::{Settings, TransmitMode};
 use crossbeam_channel::{Receiver, Sender};
 use std::net::SocketAddr;
@@ -33,16 +33,23 @@ impl Engine {
     /// Fails when the UDP port in [`Settings::listen_port`] cannot be bound.
     /// Audio device problems are not fatal; they are reported through
     /// [`DeviceList::last_error`] and retried automatically.
-    pub fn start(settings: &Settings) -> anyhow::Result<(Self, Receiver<NetEvent>)> {
-        let (engine, events, _audio) = Self::start_with(settings, |shared, cmd_rx, voice_tx| {
-            audio::spawn(
-                shared,
-                cmd_rx,
-                voice_tx,
-                settings.input_device.clone(),
-                settings.output_device.clone(),
-            )
-        })?;
+    ///
+    /// `identity` is this installation's key pair (see
+    /// [`crate::identity::load_or_create`]).
+    pub fn start(
+        settings: &Settings,
+        identity: Identity,
+    ) -> anyhow::Result<(Self, Receiver<NetEvent>)> {
+        let (engine, events, _audio) =
+            Self::start_with(settings, identity, |shared, cmd_rx, voice_tx| {
+                audio::spawn(
+                    shared,
+                    cmd_rx,
+                    voice_tx,
+                    settings.input_device.clone(),
+                    settings.output_device.clone(),
+                )
+            })?;
         Ok((engine, events))
     }
 
@@ -54,11 +61,12 @@ impl Engine {
     #[allow(clippy::type_complexity)]
     pub fn start_virtual(
         settings: &Settings,
+        identity: Identity,
         mic_rate: u32,
         speaker_rate: u32,
     ) -> anyhow::Result<(Self, Receiver<NetEvent>, VirtualMic, VirtualSpeaker)> {
         let (engine, events, (mic, spk)) =
-            Self::start_with(settings, |shared, cmd_rx, voice_tx| {
+            Self::start_with(settings, identity, |shared, cmd_rx, voice_tx| {
                 let (_, mic, spk) =
                     audio::spawn_virtual(shared, cmd_rx, voice_tx, mic_rate, speaker_rate)?;
                 Ok((mic, spk))
@@ -70,6 +78,7 @@ impl Engine {
     /// (on real or virtual devices). Its result is passed through.
     fn start_with<T>(
         settings: &Settings,
+        identity: Identity,
         spawn_audio: impl FnOnce(
             Arc<Shared>,
             Receiver<AudioCmd>,
@@ -85,6 +94,7 @@ impl Engine {
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
         let net = Net::start(
             settings.listen_port,
+            identity,
             Arc::clone(&shared),
             voice_rx,
             ev_tx,
@@ -152,10 +162,25 @@ impl Engine {
 
         if prev.map(|p| (&p.friends, &p.display_name)) != Some((&s.friends, &s.display_name)) {
             self.net.set_display_name(&s.display_name);
-            self.net
-                .set_allowed(s.friends.iter().filter_map(|f| net::resolve(&f.addr).ok()));
+            // Friends without a valid key cannot be reached until one is set.
+            self.net.set_friends(
+                s.friends
+                    .iter()
+                    .filter_map(|f| Some((net::resolve(&f.addr).ok()?, f.key()?))),
+            );
         }
         self.applied = Some(s.clone());
+    }
+
+    /// This installation's public key: friends enter its code to add us.
+    pub fn public_key(&self) -> PublicKey {
+        self.net.public_key()
+    }
+
+    /// Whether `friend` is online (Steam-style presence). Every friend is
+    /// pinged every few seconds; a friend without a valid key is offline.
+    pub fn is_online(&self, friend: &crate::Friend) -> bool {
+        friend.key().is_some_and(|k| self.net.is_online(&k))
     }
 
     /// Detected devices and the currently opened ones.

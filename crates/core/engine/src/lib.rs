@@ -23,20 +23,26 @@
 //!
 //! ## Networking
 //!
-//! Peers talk over UDP on [`settings::DEFAULT_PORT`]. Traffic is **not
-//! encrypted**; when talking across the internet, connect through a VPN such
-//! as Tailscale or WireGuard. Packets from addresses that are not in the
-//! friend list are ignored.
+//! Peers talk over UDP on [`settings::DEFAULT_PORT`]. Every packet is
+//! encrypted and authenticated with the Noise protocol (as in WireGuard).
+//! Each installation has a key pair ([`identity`]); friends exchange their
+//! public key codes once, and packets from anyone else are ignored.
 //!
 //! ## Example
 //!
 //! ```no_run
-//! use audio_turbo_core::{Engine, Friend, Settings, net::resolve};
+//! use audio_turbo_core::{Engine, Friend, Settings, identity, net::resolve};
 //!
 //! let mut settings = Settings::default();
-//! settings.friends.push(Friend { name: "Alice".into(), addr: "100.64.0.2".into() });
+//! settings.friends.push(Friend {
+//!     name: "Alice".into(),
+//!     addr: "100.64.0.2".into(),
+//!     public_key: "Alice's key code".into(),
+//! });
 //!
-//! let (mut engine, events) = Engine::start(&settings).unwrap();
+//! let me = identity::load_or_create(&identity::default_path()).unwrap();
+//! println!("my key: {}", me.public_key());
+//! let (mut engine, events) = Engine::start(&settings, me).unwrap();
 //! let alice = resolve("100.64.0.2").unwrap();
 //! engine.send_message(alice, "Hi!").unwrap();
 //! engine.start_call(alice).unwrap();
@@ -51,6 +57,7 @@
 //! ```
 
 pub mod engine;
+pub mod identity;
 pub mod settings;
 
 pub use audio_turbo_audio as audio;
@@ -61,5 +68,5 @@ pub use audio_turbo_protocol as protocol;
 
 pub use audio::{DeviceInfo, DeviceKind, DeviceList, VirtualMic, VirtualSpeaker};
 pub use engine::Engine;
-pub use net::{CallState, EndReason, NetEvent};
+pub use net::{CallState, EndReason, Identity, NetEvent, PublicKey};
 pub use settings::{Friend, Language, Settings, Threshold, TransmitMode};
