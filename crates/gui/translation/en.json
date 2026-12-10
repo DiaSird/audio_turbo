@@ -87,6 +87,7 @@
   "voice.key.clear": "Clear key",
   "voice.beep": "Play a sound when the microphone is toggled",
   "voice.call_sounds": "Play a sound when a voice chat starts or ends",
+  "voice.bluetooth_warning": "This Bluetooth headset is in hands-free mode while its microphone is in use, which makes voices sound muffled in both directions. For full quality, use another microphone (for example the PC's built-in one) and keep the headset for listening.",
   "voice.threshold": "Voice Transmission Threshold",
   "voice.threshold_desc": "Voice is only transmitted while the level is above the white marker.",
   "voice.threshold.off": "Off",
@@ -97,7 +98,7 @@
   "voice.custom_threshold": "Custom Threshold",
   "voice.custom_threshold_desc": "Used when the threshold is set to Custom.",
   "voice.gate_hold": "Threshold Hold Time",
-  "voice.gate_hold_desc": "Keeps transmitting briefly after you stop speaking.",
+  "voice.gate_hold_desc": "Keeps transmitting briefly after you stop speaking (at least 100 ms, so word endings are not cut).",
   "voice.jitter": "Receive Buffer",
   "voice.jitter_desc": "Larger values smooth out unstable connections but add delay.",
 
@@ -124,6 +125,11 @@
   "connection.your_addresses": "Your addresses",
   "connection.your_addresses_desc": "Give one of these to your friends. VPN addresses are marked (VPN).",
   "connection.refresh": "Refresh",
+  "connection.direct_title": "Direct connection (no VPN)",
+  "connection.direct_body": "audio_turbo always connects peer to peer: no server is involved. Without a VPN, both of you add each other's internet address as a friend; the app keeps a path open through your routers (UDP hole punching). This works with most home routers, but not behind carrier-grade NAT (some mobile and fiber providers) or strict company firewalls, and the traffic is not encrypted.",
+  "connection.lookup_public": "Find my internet address",
+  "connection.lookup_note": "Asks a public STUN server (stun.l.google.com) once which address your packets come from. Only this lookup contacts the server; messages and calls never pass through it.",
+  "connection.lookup_failed": "Lookup failed: {error}",
 
   "error.engine": "Could not open UDP port {port}: {error}",
   "error.retry": "Retry",

@@ -10,6 +10,7 @@ mod echo;
 mod enhance;
 mod filter;
 mod gate;
+mod plc;
 mod resample;
 #[cfg(test)]
 mod test_util;
@@ -19,6 +20,7 @@ pub use dynamics::{Agc, Limiter};
 pub use echo::{EchoActivity, EchoCanceller};
 pub use enhance::VoiceEnhancer;
 pub use gate::{Beep, Gate};
+pub use plc::Concealer;
 pub use resample::Resampler;
 
 /// Sample rate used on the wire (48 kHz mono, full band).

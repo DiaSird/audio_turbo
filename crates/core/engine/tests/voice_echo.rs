@@ -117,7 +117,7 @@ fn both_can_talk_at_once() {
     let heard = a.heard();
     let start = at as usize + offset;
     let probe = &bob[RATE / 2..RATE * 3 / 4];
-    let (lag, corr) = best_lag(&heard, probe, start, start + RATE * 2 / 5);
+    let (lag, corr) = best_lag(&heard, probe, start + RATE / 2, start + RATE * 9 / 10);
     let begin = lag - RATE / 2;
     let got = &heard[begin..begin + bob.len()];
     let dot: f64 = got

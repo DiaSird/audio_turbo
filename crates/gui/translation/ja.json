@@ -87,6 +87,7 @@
   "voice.key.clear": "キーを解除",
   "voice.beep": "マイクの切り替え時にサウンドを再生",
   "voice.call_sounds": "ボイスチャットの開始・終了時にサウンドを再生",
+  "voice.bluetooth_warning": "このBluetoothヘッドセットはマイク使用中にハンズフリーモードになり、送受信どちらの音声もこもります。高音質にするには、別のマイク（PC内蔵マイクなど）を選び、ヘッドセットは聞く専用にしてください。",
   "voice.threshold": "音声伝達しきい値",
   "voice.threshold_desc": "音量が白いマーカーを超えている間だけ音声が送信されます。",
   "voice.threshold.off": "オフ",
@@ -97,7 +98,7 @@
   "voice.custom_threshold": "カスタムしきい値",
   "voice.custom_threshold_desc": "しきい値が「カスタム」のときに使用されます。",
   "voice.gate_hold": "しきい値の保持時間",
-  "voice.gate_hold_desc": "話し終えた後も少しの間送信を続けます。",
+  "voice.gate_hold_desc": "話し終えた後も少しの間送信を続けます（語尾が切れないよう最短100ms）。",
   "voice.jitter": "受信バッファ",
   "voice.jitter_desc": "大きくすると不安定な回線でも途切れにくくなりますが、遅延が増えます。",
 
@@ -124,6 +125,11 @@
   "connection.your_addresses": "あなたのアドレス",
   "connection.your_addresses_desc": "いずれかをフレンドに伝えてください。VPN アドレスには (VPN) と表示されます。",
   "connection.refresh": "更新",
+  "connection.direct_title": "直接接続（VPNなし）",
+  "connection.direct_body": "audio_turbo は常にピア・ツー・ピアで接続し、サーバーを経由しません。VPNなしで使う場合は、お互いのインターネット上のアドレスをフレンドに追加してください。アプリがルーターに通り道を開け続けます（UDPホールパンチング）。多くの家庭用ルーターで動作しますが、キャリアグレードNAT（一部のモバイル・光回線）や厳しい社内ファイアウォールの内側では接続できません。また通信は暗号化されません。",
+  "connection.lookup_public": "自分のインターネットアドレスを調べる",
+  "connection.lookup_note": "公開STUNサーバー（stun.l.google.com）に、パケットの送信元アドレスを一度だけ問い合わせます。サーバーに接続するのはこの確認のときだけで、メッセージや通話がサーバーを通ることはありません。",
+  "connection.lookup_failed": "確認に失敗しました: {error}",
 
   "error.engine": "UDP ポート {port} を開けませんでした: {error}",
   "error.retry": "再試行",

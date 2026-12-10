@@ -8,6 +8,9 @@ use crate::{FRAME_SAMPLES, WIRE_RATE};
 /// 1. 4th-order high-pass at 90 Hz: removes rumble, handling noise and the
 ///    breath pops small earphone microphones pick up.
 /// 2. RNNoise neural noise suppression (fans, hiss, keyboard, street noise).
+///    While someone speaks, part of the original signal is mixed back in:
+///    full suppression makes voices dull ("underwater"), and speech masks
+///    the little noise that returns. In pauses the suppression is complete.
 /// 3. +3 dB presence bell at 3 kHz: cheap capsules sound muffled; this band
 ///    carries consonants and intelligibility.
 pub struct VoiceEnhancer {
@@ -16,7 +19,15 @@ pub struct VoiceEnhancer {
     denoise: Box<nnnoiseless::DenoiseState<'static>>,
     scratch_in: Vec<f32>,
     scratch_out: Vec<f32>,
+    /// High-passed input of the previous frame: RNNoise output lags its
+    /// input by exactly one frame, so this lines up with its output.
+    dry: Vec<f32>,
+    /// Share of `dry` in the output at the end of the last frame.
+    dry_mix: f32,
 }
+
+/// Largest share of the original signal mixed back in during speech.
+const MAX_DRY_MIX: f32 = 0.4;
 
 impl Default for VoiceEnhancer {
     fn default() -> Self {
@@ -27,6 +38,8 @@ impl Default for VoiceEnhancer {
             denoise: nnnoiseless::DenoiseState::new(),
             scratch_in: vec![0.0; FRAME_SAMPLES],
             scratch_out: vec![0.0; FRAME_SAMPLES],
+            dry: vec![0.0; FRAME_SAMPLES],
+            dry_mix: 0.0,
         }
     }
 }
@@ -44,9 +57,20 @@ impl VoiceEnhancer {
         let vad = self
             .denoise
             .process_frame(&mut self.scratch_out, &self.scratch_in);
-        for (s, &d) in frame.iter_mut().zip(self.scratch_out.iter()) {
-            *s = self.presence.process(d / 32768.0);
+        // Mix towards the dry signal while speech is likely, ramped across
+        // the frame so the blend never clicks.
+        let target = MAX_DRY_MIX * ((vad - 0.3) / 0.5).clamp(0.0, 1.0);
+        let (from, n) = (self.dry_mix, frame.len() as f32);
+        for (i, (s, (&wet, &dry))) in frame
+            .iter_mut()
+            .zip(self.scratch_out.iter().zip(&self.dry))
+            .enumerate()
+        {
+            let m = (target - from).mul_add((i + 1) as f32 / n, from);
+            *s = self.presence.process(m.mul_add(dry - wet, wet) / 32768.0);
         }
+        self.dry_mix = target;
+        self.dry.copy_from_slice(&self.scratch_in);
         vad
     }
 }

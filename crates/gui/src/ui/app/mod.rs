@@ -133,6 +133,8 @@ pub struct App {
     pub(super) capture: Option<KeyTarget>,
     toasts: Vec<(String, Instant)>,
     pub(super) local_ips: Vec<IpAddr>,
+    /// Our internet address as seen by a STUN server, once looked up.
+    pub(super) public_addr: Option<SocketAddr>,
     /// `friends` as of the last address resolution, and the results.
     resolved_for: Vec<Friend>,
     resolved: Vec<Option<SocketAddr>>,
@@ -173,6 +175,7 @@ impl App {
             capture: None,
             toasts: Vec::new(),
             local_ips: util::local_addresses(),
+            public_addr: None,
             resolved_for: Vec::new(),
             resolved: Vec::new(),
         };
@@ -213,7 +216,7 @@ impl App {
             .map_or(CallState::Idle, Engine::call_state)
     }
 
-    fn toast(&mut self, text: String) {
+    pub(crate) fn toast(&mut self, text: String) {
         self.toasts.push((text, Instant::now()));
     }
 

@@ -210,7 +210,7 @@ fn spawn_card_clock(
                         *s = c.mic_queue.pop_front().unwrap_or(0.0);
                         if c.echo_gain > 0.0 && c.echo_line.len() > c.echo_delay {
                             let echo = c.echo_line.pop_front().unwrap_or(0.0);
-                            *s += echo * c.echo_gain;
+                            *s = echo.mul_add(c.echo_gain, *s);
                         }
                     }
                     c.mic_pos += mic_period as u64;

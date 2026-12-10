@@ -166,3 +166,23 @@ fn image_roundtrip() {
         NetEvent::ImageSent { id, ok: true }
     );
 }
+
+#[test]
+fn friends_are_sent_hole_punching_packets() {
+    // A "friend" behind a router: just a socket that records what arrives.
+    let friend = UdpSocket::bind("127.0.0.1:0").unwrap();
+    friend
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let (a, _ev, _sh, _voice) = node("alice");
+    a.set_allowed([friend.local_addr().unwrap()]);
+    // Without any call or message, the friend list alone opens the path.
+    let mut buf = [0_u8; 64];
+    let (n, from) = friend.recv_from(&mut buf).unwrap();
+    assert_eq!(
+        from.port(),
+        a.local_port().unwrap(),
+        "sent from the main socket"
+    );
+    assert_eq!(Packet::decode(&buf[..n]), Some(Packet::Keepalive));
+}

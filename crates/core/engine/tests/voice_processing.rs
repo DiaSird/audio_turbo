@@ -121,3 +121,46 @@ fn voice_enhancement_removes_rumble_and_hiss_in_a_call() {
     println!("  rumble + hiss: {before:.1} dBFS sent -> {after:.1} dBFS heard");
     assert!(after < before - 20.0, "{before:.1} -> {after:.1}");
 }
+
+#[test]
+fn speech_ends_cleanly_with_a_threshold() {
+    let _g = serial();
+    // The user's setup that produced a muffled buzz after every sentence:
+    // a threshold with no hold time. The gate closes while the voice is
+    // still fading out; the listener must hear that end, then silence, not
+    // a repetition of the last 10 ms.
+    let (a, b) = call(
+        |s| {
+            s.threshold = Threshold::Medium;
+            s.gate_hold_ms = 0;
+        },
+        |_| {},
+    );
+    let rate = RATE as usize;
+    let mut words = Vec::new();
+    for seed in 0..5 {
+        words.extend(babble(seed, RATE, 0.2, -20.0)); // the word
+        words.extend(babble(seed + 50, RATE, 0.15, -52.0)); // fading end, below threshold
+        words.extend(vec![0.0; rate * 35 / 100]); // pause
+    }
+    let at = a.speak(&words);
+    a.wait_spoken();
+    sleep_ms(500);
+    let heard = b.heard();
+    let tail = &heard[at as usize..];
+    let audible = tail
+        .chunks_exact(rate / 100)
+        .filter(|blk| audio_turbo_core::dsp::rms_db(blk) > -65.0)
+        .count();
+    // Per word: 20 blocks of word, at most 10 blocks of fading end within
+    // the 100 ms minimum hold, and the one faded-out closing frame.
+    println!("  audible 10 ms blocks heard: {audible} (5 words)");
+    assert!(
+        audible <= 5 * 32,
+        "{audible} audible blocks: something was added"
+    );
+    assert!(
+        audible >= 5 * 20,
+        "{audible} audible blocks: words were cut"
+    );
+}

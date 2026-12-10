@@ -37,8 +37,9 @@ const SUPPRESS_GAIN: f32 = 0.1;
 /// What the canceller saw in the last frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EchoActivity {
-    /// The far end was talking and the near end was not: the microphone
-    /// holds (residual) echo only, so level control must not react to it.
+    /// The far end was talking and the near end was not: whatever the
+    /// microphone holds is (residual) echo, so level control must not
+    /// react to it.
     pub far_only: bool,
 }
 
@@ -126,9 +127,9 @@ impl EchoCanceller {
         if far_active && !double_talk {
             // Short-term the error may exceed the microphone (in pauses the
             // filter still rings); only a sustained excess means divergence.
-            self.near_avg += (near_power - self.near_avg) * 0.05;
-            self.error_avg += (error_power - self.error_avg) * 0.05;
-            if self.error_avg > 2.0 * self.near_avg + 1e-9 {
+            self.near_avg = (near_power - self.near_avg).mul_add(0.05, self.near_avg);
+            self.error_avg = (error_power - self.error_avg).mul_add(0.05, self.error_avg);
+            if self.error_avg > 2.0_f32.mul_add(self.near_avg, 1e-9) {
                 // Diverged (made things worse): start over.
                 self.reset_weights();
                 error.copy_from_slice(near);
@@ -142,13 +143,21 @@ impl EchoCanceller {
 
         // Residual echo suppression: while only the far end talks, the
         // microphone holds nothing the other side should hear.
+        // Only when the filter has learned an echo path and its estimate
+        // explains most of the microphone. With a headset there is no echo,
+        // the filter never converges, and the microphone is never touched.
+        let echo_dominant = self.converged && error_power < 0.5 * near_power;
         let far_only = far_active && !double_talk;
-        let target = if far_only { SUPPRESS_GAIN } else { 1.0 };
+        let target = if far_only && echo_dominant {
+            SUPPRESS_GAIN
+        } else {
+            1.0
+        };
         // Close within one frame, reopen over about three.
         let gain = if target < self.gain {
             target
         } else {
-            self.gain + (target - self.gain) * 0.35
+            (target - self.gain).mul_add(0.35, self.gain)
         };
         near.copy_from_slice(&error);
         apply_ramp(near, self.gain, gain);
@@ -208,7 +217,7 @@ impl EchoCanceller {
             }
         }
         // Regularization: keeps near-silent bins from getting huge steps.
-        let floor = norm.iter().sum::<f32>() / BINS as f32 * 1e-3 + 1e-6;
+        let floor = (norm.iter().sum::<f32>() / BINS as f32).mul_add(1e-3, 1e-6);
         for p in 0..PARTITIONS {
             let slot = (self.head + PARTITIONS - p) % PARTITIONS;
             let (x, w) = (&self.far_spec[slot], &mut self.weights[p]);
@@ -314,7 +323,12 @@ mod tests {
     fn run(near: &[f32], far: &[f32]) -> Vec<f32> {
         let mut aec = EchoCanceller::default();
         let mut out = near.to_vec();
-        for (n, f) in out.chunks_exact_mut(B).zip(far.chunks_exact(B)) {
+        for (n, f) in out
+            .as_chunks_mut::<B>()
+            .0
+            .iter_mut()
+            .zip(far.as_chunks::<B>().0)
+        {
             aec.process(n, f);
         }
         out

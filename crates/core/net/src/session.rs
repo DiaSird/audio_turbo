@@ -43,6 +43,12 @@ pub(crate) struct Inner {
     pub(crate) transfers: Mutex<Transfers>,
     /// Peer IP of the last incoming invite that ended unanswered, and when.
     pub(crate) last_ended: Mutex<Option<(IpAddr, Instant)>>,
+    /// Friend addresses that receive hole-punching packets.
+    pub(crate) punch_targets: Mutex<Vec<SocketAddr>>,
+    /// Punch right away (the friend list changed).
+    pub(crate) punch_now: AtomicBool,
+    /// Transaction id of the pending STUN request.
+    pub(crate) stun_transaction: Mutex<Option<[u8; 12]>>,
 }
 
 impl Inner {

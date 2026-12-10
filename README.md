@@ -73,6 +73,16 @@ On a LAN that is usually fine. Across the internet, put both machines on a VPN
 (Tailscale, WireGuard, ZeroTier, ...) and use the VPN addresses. This also
 avoids opening ports on your router.
 
+### Direct connection without a VPN
+
+audio_turbo is always peer to peer: no server carries messages or calls.
+Without a VPN, both friends add each other's **internet** address
+(*Settings › Connection › Find my internet address* shows yours). The app
+then keeps a path open through both home routers (UDP hole punching). This
+works with most home routers, but not behind carrier-grade NAT (some mobile
+and fiber providers) or strict firewalls, and the traffic is not encrypted.
+See [docs/protocol.md](docs/protocol.md#direct-connection-without-a-vpn).
+
 ## Voice settings
 
 | Setting | Description |
@@ -80,6 +90,8 @@ avoids opening ports on your router.
 | Voice Input / Output Device | *Windows default device* follows the system default. A specific device can be chosen; if it is unplugged the default is used until it returns. Each device shows its detected type (Speakers, Headphones, Headset, Microphone). |
 | Microphone / Output Volume | 0–500 % in-app gain, followed by a limiter so loud settings do not clip. The Windows volume mixer is never changed, so meeting apps are not affected. |
 | Automatic Volume | Keeps speech at a constant loudness, on your microphone and on the voice you hear, even when the talker moves away from the microphone. On by default. |
+| Echo Cancellation | Removes the other person's voice that your microphone picks up from your speakers, so nobody hears themselves and the call does not howl. On by default. |
+| Call Sounds | A short chime when a voice chat starts and ends. |
 | Voice Enhancement | High-pass filter, neural noise suppression (RNNoise) and a presence boost that make cheap earphone microphones sound clear. On by default. |
 | Test Microphone | Plays your own voice back (after processing and threshold). |
 | Voice Transmission Type | *Open Mic* (optional mute toggle key), *Push-to-Talk* or *Push-to-Mute*. Hotkeys work while the window is in the background and do not swallow the key. |
@@ -198,6 +210,6 @@ and a release build on Windows, and uploads `audio_turbo.exe` as the
 
 - One-to-one voice chat (one call at a time).
 - No encryption — use a VPN across the internet.
-- No NAT traversal — peers must be able to reach each other's UDP port
-  (a VPN solves this as well).
+- NAT traversal by hole punching only — no relay, so carrier-grade or
+  symmetric NAT needs a VPN.
 - Chat history is kept in memory only.

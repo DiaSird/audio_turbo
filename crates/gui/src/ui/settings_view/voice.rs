@@ -3,7 +3,7 @@
 use super::{KeyTarget, LABEL_W, section_title, setting_row, toggle_row};
 use crate::ui::app::App;
 use crate::ui::theme::*;
-use crate::ui::widgets as w;
+use crate::ui::{util, widgets as w};
 use audio_turbo_core::hotkey::key_name;
 use audio_turbo_core::{Threshold, TransmitMode};
 use eframe::egui::{self, Align, Layout, RichText, Ui, vec2};
@@ -37,6 +37,13 @@ impl App {
             },
         );
         self.settings.input_device = input;
+        if devices
+            .active_input
+            .as_deref()
+            .is_some_and(util::is_bluetooth_hands_free)
+        {
+            ui.label(RichText::new(self.i18n.t("voice.bluetooth_warning")).color(RED));
+        }
 
         let out_desc = devices
             .active_output
@@ -253,7 +260,7 @@ impl App {
                 |ui| {
                     ui.label(format!("{hold:>4.0} ms"));
                     ui.allocate_ui(vec2(220.0, 26.0), |ui| {
-                        w::slider(ui, &mut hold, 0.0, 1000.0)
+                        w::slider(ui, &mut hold, 100.0, 1000.0)
                     });
                 },
             );

@@ -236,6 +236,16 @@ impl Engine {
         }
     }
 
+    /// Asks a public STUN server for our internet address (for direct
+    /// connections without a VPN); see [`NetEvent::PublicAddress`].
+    ///
+    /// # Errors
+    ///
+    /// Fails when the server cannot be resolved or reached.
+    pub fn lookup_public_address(&self) -> anyhow::Result<()> {
+        self.net.lookup_public_address()
+    }
+
     /// UDP port actually bound.
     pub fn local_port(&self) -> Option<u16> {
         self.net.local_port()

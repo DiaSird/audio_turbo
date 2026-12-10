@@ -93,7 +93,26 @@ can listen to them.
 | `auto_volume_on_the_listener_side_lifts_a_quiet_caller` | A caller without AGC at -45 dBFS is lifted to about -20 dBFS by the listener |
 | `output_volume_goes_to_500_percent` | 500 % output volume gives +14 dB |
 | `input_volume_500_percent_is_limited_not_clipped` | Peaks stay at the -1 dBFS ceiling |
+| `speech_ends_cleanly_with_a_threshold` | Threshold on, hold 0: after each word the listener hears the word, its fading end and one faded closing frame, then silence (no repeated frames) |
 | `voice_enhancement_removes_rumble_and_hiss_in_a_call` | Rumble + hiss drop by more than 20 dB (measured: -23 to -68 dBFS) |
+
+### `voice_echo.rs` - echo and howling
+
+The virtual sound card can leak its speaker into its microphone
+(`Peer::set_echo(delay_ms, gain_db)`), like a laptop without a headset.
+
+| Test | Pass condition |
+| --- | --- |
+| `the_other_side_does_not_hear_its_own_voice_back` | Echo returned to the talker drops by more than 25 dB |
+| `speakers_on_both_sides_do_not_howl` | Both on speakers at 200 % with automatic volume: without cancellation the loop rings above -40 dBFS; with it, below -55 dBFS |
+| `both_can_talk_at_once` | The other side's voice arrives within 3 dB while talking over the echo |
+
+### `voice_network.rs` - choppy networks
+
+| Test | Pass condition |
+| --- | --- |
+| `voice_stays_continuous_on_a_lossy_network` | 3 % packet loss: no silent 10 ms block in a continuous tone |
+| `buffer_grows_when_the_delay_varies_more_than_configured` | 120 ms delay variation with a 60 ms buffer: at most 3 silent blocks after adaptation |
 
 ## Bugs these tests found
 
@@ -104,3 +123,7 @@ can listen to them.
 | Declined call rang again | A resent `Invite` crossed the `Decline` | 2 s redial guard after an unanswered incoming invite |
 | Short dropouts | Prefill did not cover the phase difference between the two 10 ms clocks | Prefill = jitter / 10 ms + 1 frame |
 | Hiss boosted in pauses | AGC noise floor started at -70 dBFS | Noise floor starts at the first frame's level |
+| Echo canceller barely worked | Divergence guard compared single frames and reset the filter in every speech pause | Guard compares powers smoothed over ~0.5 s |
+| Echo boosted back up | Automatic volume raised the residual echo by up to 30 dB | AGC holds while only the far end talks |
+| Muffled buzz after every sentence | With a threshold, the receiver took the end of the stream for packet loss and repeated the last 10 ms; hold 0 closed the gate mid-fade | Running dry plays silence; sender fades out its closing frame; minimum hold 100 ms |
+| Voice chopped during double talk (risk with headsets) | Residual suppression triggered whenever the far end was louder | Suppress only after the filter has actually found an echo |

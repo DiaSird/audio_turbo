@@ -29,6 +29,16 @@ pub fn local_addresses() -> Vec<IpAddr> {
     out
 }
 
+/// Whether a capture device is a Bluetooth headset in hands-free mode.
+/// Opening it switches the headset to its telephone profile, which makes
+/// both directions narrow-band (muffled) until the microphone is released.
+pub fn is_bluetooth_hands_free(device_name: &str) -> bool {
+    let n = device_name.to_lowercase();
+    ["hands-free", "handsfree", "ハンズフリー"]
+        .iter()
+        .any(|k| n.contains(k))
+}
+
 /// Whether `ip` is in the CGNAT range used by Tailscale and many other VPNs.
 pub fn is_vpn_like(ip: IpAddr) -> bool {
     match ip {
@@ -37,5 +47,21 @@ pub fn is_vpn_like(ip: IpAddr) -> bool {
             o[0] == 100 && (64..128).contains(&o[1])
         }
         IpAddr::V6(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod bluetooth_tests {
+    use super::is_bluetooth_hands_free;
+
+    #[test]
+    fn detects_hands_free_names() {
+        assert!(is_bluetooth_hands_free(
+            "Headset (WH-1000XM4 Hands-Free AG Audio)"
+        ));
+        assert!(is_bluetooth_hands_free(
+            "ヘッドセット (Buds ハンズフリー AG オーディオ)"
+        ));
+        assert!(!is_bluetooth_hands_free("Microphone (Realtek(R) Audio)"));
     }
 }

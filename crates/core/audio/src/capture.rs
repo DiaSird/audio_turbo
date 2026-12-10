@@ -8,6 +8,9 @@ use audio_turbo_dsp::{FRAME_MS, FRAME_SAMPLES, rms_db};
 use ringbuf::traits::Consumer;
 use std::sync::atomic::Ordering;
 
+/// Shortest gate hold. Without any hold the gate closes in the dips
+/// between syllables and chops words.
+const MIN_GATE_HOLD_MS: u32 = 100;
 /// Most mic-test audio kept waiting for playback before old audio is dropped.
 const LOOPBACK_MAX: usize = FRAME_SAMPLES * 20;
 /// How much is kept after trimming the loopback.
@@ -54,10 +57,23 @@ impl AudioThread {
         sh.mic_level_db.store(level);
 
         let threshold = Some(sh.threshold_db.load()).filter(|t| !t.is_nan());
-        let hold = sh.gate_hold_ms.load(Ordering::Relaxed);
+        let hold = sh
+            .gate_hold_ms
+            .load(Ordering::Relaxed)
+            .max(MIN_GATE_HOLD_MS);
         let open = mode.key_ok && self.gate.update(level, threshold, hold, FRAME_MS);
         sh.transmitting
             .store(open && (mode.in_call || mode.mic_test), Ordering::Relaxed);
+
+        // Fade in when transmission starts and send one faded-out frame when
+        // it stops, so the voice never starts or ends with a hard cut.
+        let was_open = std::mem::replace(&mut self.gate_was_open, open);
+        if open && !was_open {
+            fade(frame, false);
+        } else if !open && was_open {
+            fade(frame, true);
+        }
+        let open = open || was_open;
 
         if open && mode.in_call {
             let pcm = frame
@@ -84,5 +100,14 @@ impl AudioThread {
             let excess = self.loopback.len() - LOOPBACK_KEEP;
             self.loopback.drain(..excess);
         }
+    }
+}
+
+/// Linear fade across `frame`: out (1 -> 0) or in (0 -> 1).
+fn fade(frame: &mut [f32], out: bool) {
+    let n = frame.len() as f32;
+    for (i, s) in frame.iter_mut().enumerate() {
+        let t = (i + 1) as f32 / n;
+        *s *= if out { 1.0 - t } else { t };
     }
 }

@@ -5,7 +5,7 @@ use super::AudioCmd;
 use super::VoiceTx;
 use super::chain::{MicChain, RemoteChain, SpeakerChain};
 use super::shared::Shared;
-use audio_turbo_dsp::{Beep, Chime, Gate, Resampler};
+use audio_turbo_dsp::{Beep, Chime, Concealer, Gate, Resampler};
 use crossbeam_channel::Receiver;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -52,7 +52,10 @@ pub(super) struct AudioThread {
     pub(super) loopback: VecDeque<f32>,
     pub(super) beep: Beep,
     pub(super) last_key_ok: bool,
+    /// The gate was open for the previous frame.
+    pub(super) gate_was_open: bool,
     pub(super) chime: Chime,
+    pub(super) concealer: Concealer,
     pub(super) last_in_call: bool,
     pub(super) out_tmp: Vec<f32>,
     /// Streams are virtual devices: never touch cpal.
@@ -85,7 +88,9 @@ impl AudioThread {
             loopback: VecDeque::new(),
             beep: Beep::default(),
             last_key_ok: true,
+            gate_was_open: false,
             chime: Chime::default(),
+            concealer: Concealer::default(),
             last_in_call: false,
             out_tmp: Vec::with_capacity(4096),
             virtual_io: false,

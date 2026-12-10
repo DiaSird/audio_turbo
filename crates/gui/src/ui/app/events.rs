@@ -43,6 +43,7 @@ impl App {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         while let Ok(ev) = rx.try_recv() {
             match ev {
+                NetEvent::PublicAddress(addr) => self.public_addr = Some(addr),
                 NetEvent::Message { from, name, text } => {
                     let Some(i) = self.friend_by_addr(from) else {
                         continue;

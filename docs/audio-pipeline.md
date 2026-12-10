@@ -43,7 +43,8 @@ The order of the stages is defined in one file,
 flowchart LR
     subgraph Mic["Mic chain (MicChain)"]
         direction LR
-        ig["Input gain<br/>0 – 500 %"] --> enh["Voice enhancer<br/>(optional)"]
+        aec["Echo canceller<br/>(optional)"] --> ig["Input gain<br/>0 – 500 %"]
+        ig --> enh["Voice enhancer<br/>(optional)"]
         enh --> agc1["Automatic volume<br/>(optional)"]
         agc1 --> lim1["Limiter<br/>-1 dBFS"]
     end
@@ -62,12 +63,79 @@ flowchart LR
 | Output volume | `output_gain` | 1.0 (100 %) | Linear gain before the speaker limiter, 0 – 5.0 |
 | Voice enhancement | `voice_enhance` | on | High-pass, RNNoise, presence boost |
 | Automatic volume | `auto_volume` | on | AGC on the microphone and on the received voice |
+| Echo cancellation | `echo_cancel` | on | Removes the far-end voice the microphone picks up from the speakers; prevents howling |
+| Call sounds | `call_sounds` | on | Chime when a voice chat starts and ends |
 | Transmission threshold | `threshold` | Off | Off / Medium (-45 dBFS) / High (-30 dBFS) / Custom |
 | Gate hold | `gate_hold_ms` | 300 ms | Gate stays open this long after the level drops |
 | Network buffer | `jitter_ms` | 60 ms | Jitter buffer prefill |
 
 When automatic volume is on, the microphone volume slider mostly acts as a
 pre-gain: the AGC brings the level to the target anyway.
+
+## Echo cancellation (no more howling)
+
+Without a headset, the speaker plays the other person's voice, the
+microphone picks it up and sends it back. They hear themselves with a delay,
+and when both sides use speakers the sound circles between the two PCs and
+builds up into howling, all the more with automatic volume raising every
+quiet signal.
+
+![Echo cancellation](images/echo.svg)
+
+```mermaid
+flowchart LR
+    spk["exact frame sent to the speaker<br/>(voice + chimes + beeps)"] --> ref["reference FIFO"]
+    ref --> filt["adaptive filter<br/>32 × 10 ms partitions<br/>(echo path model)"]
+    filt --> est["echo estimate"]
+    mic["microphone frame"] --> sub(("−"))
+    est --> sub
+    sub --> err["echo removed"]
+    err --> dt{"near end<br/>talking?"}
+    dt -- no, far end only --> learn["adapt filter (NLMS)"]
+    dt -- no, far end only --> sup["attenuate residual<br/>(only if echo was found)"]
+    dt -- yes --> keep["freeze filter,<br/>pass voice untouched"]
+```
+
+* **Where:** first stage of the microphone chain, before the volume slider,
+  so the echo path it learns does not change when the slider moves. Its
+  reference is the exact frame given to the sound card after the speaker
+  chain, so chimes and beeps are cancelled too.
+* **Filter:** partitioned-block frequency-domain NLMS (overlap-save, FFT of
+  960 points via `realfft`), 32 partitions = 320 ms of echo path, which
+  covers both device buffers and the room's reverberation.
+* **Double talk:** before the filter has learned the echo path, only a
+  microphone louder than anything played counts as a person talking; after
+  that, talk is what the echo estimate cannot explain. During double talk
+  the filter stops adapting and nothing is attenuated.
+* **Divergence guard:** if the output stays louder than the microphone for
+  about half a second, the filter is reset.
+* **Residual suppression:** while only the far end talks and the filter has
+  found an echo, the remaining signal is attenuated by 20 dB. With a headset
+  there is no echo, the filter never converges, and the microphone is never
+  attenuated, so the voice is not chopped.
+* **Automatic volume holds** while only the far end talks, so it cannot
+  amplify residual echo.
+
+Measured in `tests/voice_echo.rs` (speaker leaks into the microphone after
+80 ms at -6 dB):
+
+| Situation | Without | With |
+| --- | --- | --- |
+| Talker hears own voice back | -21.8 dBFS | -57.7 dBFS |
+| Both on speakers, 3–5.5 s after a 1 s burst (howling) | -14 dBFS, not decaying | ≤ -75 dBFS |
+| Other side talks over the echo (double talk) | — | voice arrives at -0.4 dB |
+
+Two PCs in the **same room** can still couple through each other's
+speakers and microphones; use headphones in that case.
+
+## Call sounds
+
+When a voice chat starts, a soft two-note chime rises a fifth (E5 → B5);
+when it ends, the same notes fall. The notes are synthesized (sine with two
+quiet overtones, 4 ms attack, 140 ms decay, about -20 dBFS), so no sound
+files are shipped. Every way a call can end (hang up, remote hang-up,
+time-out) plays the leave chime, because it is triggered by the audio thread
+seeing the call flag change.
 
 ## Voice enhancer (cheap earphones)
 
@@ -84,6 +152,12 @@ muffled. The enhancer repairs this in three steps:
    on 480-sample frames at 48 kHz, which is why the wire format uses exactly
    that. It also returns a speech probability, which the AGC uses to decide
    which frames are speech.
+   **Dry mix during speech:** full suppression makes voices dull and
+   "underwater". While RNNoise reports speech, up to 40 % of the original
+   (high-passed) signal is mixed back in; speech masks the little noise that
+   returns. In pauses the suppression is complete. RNNoise output lags its
+   input by exactly one frame (measured), so the dry signal is delayed by one
+   frame to line up.
 3. **Presence boost, +3 dB peaking bell at 3 kHz.** Consonants live in this
    band; cheap capsules lose it, which is why they sound muffled.
 
@@ -168,6 +242,11 @@ stateDiagram-v2
     Holding --> Closed: hold time elapsed
 ```
 
+The hold time is at least 100 ms: without any hold the gate closes in the
+dips between syllables and chops words. When transmission starts, the first
+frame is faded in; when it stops, one more frame is sent, faded out, so the
+voice never starts or ends with a hard cut.
+
 A frame is sent when the gate is open **and** the transmit mode allows it:
 
 | Mode | Sends when |
@@ -195,34 +274,58 @@ between the device rate and 48 kHz.
 ## Jitter buffer and playback
 
 Packets arrive late, early, twice, or not at all. The jitter buffer
-(`crates/core/protocol/src/jitter.rs`) turns them back into a steady stream.
+(`crates/core/protocol/src/jitter.rs`) turns them back into a steady stream,
+and the concealer (`crates/core/dsp/src/plc.rs`) hides what is missing.
 
 ```mermaid
 flowchart TD
     push["push(seq, frame)"] --> late{"seq < next?"}
-    late -- yes --> drop["drop (too late)"]
-    late -- no --> far{"seq far from next?<br/>(sender restarted)"}
-    far -- yes --> reset["reset, then store"]
-    far -- no --> store["store in BTreeMap<br/>(sorted by seq)"]
+    late -- yes --> drop["drop, and grow the buffer<br/>(+2 frames)"]
+    late -- no --> starv{"buffer ran dry<br/>< 100 ms ago?"}
+    starv -- yes --> grow["it was late: grow (+2 frames)"] --> store
+    starv -- no --> store["store in BTreeMap<br/>(sorted by seq)"]
 
     pop["pop() every 10 ms"] --> playing{"playing?"}
-    playing -- no --> enough{"buffered ≥ prefill?"}
-    enough -- no --> silence["silence"]
+    playing -- no --> enough{"buffered ≥ target?"}
+    enough -- no --> silence["Silent → fade out"]
     enough -- yes --> start["start at lowest seq"]
     playing -- yes --> have{"frame next present?"}
     start --> have
-    have -- yes --> play["play it, next += 1"]
-    have -- no --> empty{"buffer empty?"}
-    empty -- yes --> rebuffer["underrun: stop, buffer again"]
-    empty -- no --> skip["lost frame: silence, next += 1"]
+    have -- yes --> play["Frame → play it"]
+    have -- no --> dry{"buffer empty?"}
+    dry -- yes --> ended["Silent: sender stopped<br/>(rebuffer)"]
+    dry -- no --> lost["Lost → conceal"]
 ```
 
-* **Prefill** = `jitter_ms / 10 + 1` frames (7 frames = 70 ms at the default
-  60 ms). The extra frame absorbs the phase difference between the sender's
-  10 ms clock and the receiver's; without it the tests measured dropouts.
+* **Target** = configured prefill (`jitter_ms / 10 + 1` frames, 7 frames at
+  the default 60 ms) + an adaptive extra of 0 – 20 frames. The extra grows by
+  2 frames whenever a frame turns out to be late (it arrived after its
+  playback time, or right after the buffer ran dry) and shrinks by 1 frame
+  after 10 s without a late frame. A pause in speech (nothing sent while the
+  gate is closed) does not count as late.
+* **Clock drift:** if the buffer stays more than 4 frames deeper than its
+  target for 2 s (the sender's sound card runs slightly fast), one frame is
+  dropped, so the delay does not creep up.
+* **End of speech is not loss.** When the buffer runs dry, the sender has
+  usually stopped (threshold or push-to-talk), so silence is played. The
+  sender fades its closing frame out, so the voice ends smoothly.
+  Concealing here (repeating the last 10 ms) produced a muffled buzz after
+  every sentence.
+* **Concealment:** a lost frame (missing while later frames have arrived)
+  is replaced by the last received frame, played alternately backwards and
+  forwards (so the joins are continuous), fading by 30 % per frame and
+  silent after 60 ms. When real audio resumes it is cross-faded in over
+  2.5 ms.
 * Capacity is one second; older frames are discarded.
 * The audio thread keeps about 60 ms queued for the sound card
   (`DEVICE_QUEUE_MS`), which covers the thread's own scheduling jitter.
+
+Measured in `tests/voice_network.rs` with a continuous tone:
+
+| Network | Silent 10 ms blocks heard |
+| --- | --- |
+| 3 % packet loss, up to 30 ms jitter | 0 in 6 s |
+| up to 120 ms jitter with the 60 ms setting | 0 in 8 s (after 2 s of adaptation) |
 
 Total mouth-to-ear latency on a LAN is roughly: capture period + 10 ms frame
 + network + prefill (70 ms) + device queue (60 ms) + render period.
@@ -240,5 +343,7 @@ Total mouth-to-ear latency on a LAN is roughly: capture period + 10 ms frame
   caused a reopen loop that sent only a few packets per second.
 * Bluetooth headsets: when the microphone of a Bluetooth headset is opened,
   Windows switches the headset to the hands-free profile, which limits both
-  directions to narrow-band audio. For full quality use a separate
-  microphone (or the PC's built-in one) with the Bluetooth headphones.
+  directions to narrow-band audio: everything sounds muffled. The voice
+  settings page shows a warning when the selected microphone is such a
+  hands-free device. For full quality use a separate microphone (or the
+  PC's built-in one) with the Bluetooth headphones.

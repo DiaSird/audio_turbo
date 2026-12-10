@@ -91,6 +91,9 @@ pub enum NetEvent {
         /// Encoded image (PNG, JPEG, GIF, WebP, ...), as sent.
         data: Vec<u8>,
     },
+    /// Answer to [`Net::lookup_public_address`](crate::Net::lookup_public_address):
+    /// the address friends on the internet can reach us at.
+    PublicAddress(SocketAddr),
     /// An image we sent was delivered (`ok`) or gave up after retries.
     ImageSent {
         /// Id returned by [`Net::send_image`].

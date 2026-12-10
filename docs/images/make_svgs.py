@@ -245,7 +245,36 @@ def harness():
     return svg(920, 400, "\n".join(b))
 
 
-for name, fn in [("overview", overview), ("enhancer", enhancer), ("agc", agc), ("test-harness", harness)]:
+# ---------------------------------------------------------------- echo
+def echo():
+    b = [text(460, 30, "Echo cancellation: the speaker's sound is removed from the microphone", 18, INK, weight="bold")]
+    # Bob's PC side
+    b.append(f"<rect x='30' y='60' width='860' height='250' rx='14' fill='#f8fafc' stroke='{MUTED}' stroke-dasharray='5 4'/>")
+    b.append(text(110, 84, "Bob's PC", 15, INK, weight="bold"))
+    b.append(box(60, 110, 150, 50, "from Alice", "network", "#eef2ff", INDIGO))
+    b.append(box(260, 110, 150, 50, "speaker", "", "white"))
+    b.append(arrow(210, 135, 258, 135))
+    # sound waves from speaker down to mic
+    for i, r in enumerate([18, 30, 42]):
+        b.append(f"<path d='M{335-r},{175+i*8} q{r},{20} {2*r},0' fill='none' stroke='{ORANGE}' stroke-width='2' opacity='{0.9-i*0.25}'/>")
+    b.append(text(335, 230, "echo through the room", 12, ORANGE))
+    b.append(box(260, 240, 150, 50, "microphone", "Bob's voice + echo", "white"))
+    b.append(box(470, 110, 170, 50, "adaptive filter", "learns the echo path", "#ecfeff", TEAL))
+    b.append(arrow(410, 135, 468, 135))
+    b.append(f"<circle cx='560' cy='265' r='18' fill='white' stroke='{INK}' stroke-width='2'/>")
+    b.append(text(560, 271, "−", 22, INK, weight="bold"))
+    b.append(arrow(410, 265, 540, 265))
+    b.append(arrow(555, 160, 558, 245))
+    b.append(text(565, 205, "echo estimate", 12, TEAL, "start"))
+    b.append(box(660, 240, 200, 50, "to Alice", "Bob's voice only", "#eef2ff", INDIGO))
+    b.append(arrow(578, 265, 658, 265))
+    b.append(f"<path d='M600,250 C640,200 640,170 640,162' fill='none' stroke='{MUTED}' stroke-dasharray='4 3' marker-end='url(#arrow)'/>")
+    b.append(text(650, 200, "error adapts the filter", 11, MUTED, "start"))
+    b.append(text(460, 335, "Without it, Alice hears herself ~0.1 s later; with speakers on both sides the sound loops and howls.", 12, MUTED))
+    return svg(920, 350, "\n".join(b))
+
+
+for name, fn in [("overview", overview), ("enhancer", enhancer), ("agc", agc), ("test-harness", harness), ("echo", echo)]:
     with open(f"{OUT}/{name}.svg", "w", encoding="utf-8", newline="\n") as f:
         f.write(fn())
 print("ok")

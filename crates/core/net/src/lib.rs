@@ -21,6 +21,7 @@
 //!   | --- Hangup ------------------> |
 //! ```
 mod events;
+mod punch;
 mod session;
 mod signalling;
 #[cfg(test)]
@@ -38,7 +39,7 @@ use session::Inner;
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use workers::{recv_loop, voice_loop};
 
@@ -87,6 +88,9 @@ impl Net {
             call_gen: AtomicU32::new(0),
             transfers: Mutex::new(Transfers::default()),
             last_ended: Mutex::new(None),
+            punch_targets: Mutex::new(Vec::new()),
+            punch_now: AtomicBool::new(true),
+            stun_transaction: Mutex::new(None),
         });
         let rx = Arc::clone(&inner);
         std::thread::Builder::new()
@@ -109,9 +113,25 @@ impl Net {
         *self.inner.display_name.lock() = name.to_string();
     }
 
-    /// Replaces the set of IP addresses we accept packets from.
+    /// Replaces the friends: we accept packets from their IP addresses and
+    /// keep a path to them open through routers (hole punching).
     pub fn set_allowed(&self, addrs: impl IntoIterator<Item = SocketAddr>) {
-        *self.inner.allowed.lock() = addrs.into_iter().map(|a| a.ip()).collect();
+        let addrs: Vec<SocketAddr> = addrs.into_iter().collect();
+        *self.inner.allowed.lock() = addrs.iter().map(SocketAddr::ip).collect();
+        *self.inner.punch_targets.lock() = addrs;
+        self.inner.punch_now.store(true, Ordering::Relaxed);
+    }
+
+    /// Asks a public STUN server which internet address our packets come
+    /// from. The answer arrives as [`NetEvent::PublicAddress`]. This is the
+    /// only traffic that goes to a third party, and only when asked.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the STUN server name cannot be resolved or the request
+    /// cannot be sent.
+    pub fn lookup_public_address(&self) -> anyhow::Result<()> {
+        self.inner.lookup_public_address()
     }
 
     /// Current call state.

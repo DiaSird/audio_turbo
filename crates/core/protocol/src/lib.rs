@@ -8,5 +8,5 @@ pub mod jitter;
 pub mod packet;
 pub mod transfer;
 
-pub use jitter::JitterBuffer;
+pub use jitter::{JitterBuffer, Pop};
 pub use packet::Packet;

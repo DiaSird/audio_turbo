@@ -99,9 +99,9 @@ fn note_sample(freq: f32, t: f32) -> f32 {
     let ms = t * 1000.0;
     let envelope = (ms / ATTACK_MS).min(1.0) * (-ms / DECAY_MS).exp();
     let phase = TAU * freq * t;
-    let tone = 0.15f32.mul_add(
+    let tone = 0.15_f32.mul_add(
         (3.0 * phase).sin(),
-        0.3f32.mul_add((2.0 * phase).sin(), phase.sin()),
+        0.3_f32.mul_add((2.0 * phase).sin(), phase.sin()),
     );
     LEVEL * envelope * tone / 1.45
 }

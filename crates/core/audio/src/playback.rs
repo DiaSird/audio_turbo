@@ -5,6 +5,7 @@ use super::chain::Params;
 use super::pipeline::Mode;
 use super::thread::AudioThread;
 use audio_turbo_dsp::{FRAME_MS, FRAME_SAMPLES, rms_db};
+use audio_turbo_protocol::Pop;
 use ringbuf::traits::{Observer, Producer};
 use std::sync::atomic::Ordering;
 
@@ -41,8 +42,8 @@ impl AudioThread {
         }
     }
 
-    /// Takes the peer's next frame from the jitter buffer (silence while
-    /// buffering or when a frame was lost).
+    /// Takes the peer's next frame from the jitter buffer. A lost frame is
+    /// concealed; silence while buffering fades in and out smoothly.
     fn receive_frame(&mut self, mix: &mut [f32], mode: &Mode, params: &Params) {
         let sh = &self.shared;
         if !mode.in_call {
@@ -56,10 +57,15 @@ impl AudioThread {
             jb.set_prefill(prefill_frames(sh.jitter_ms.load(Ordering::Relaxed)));
             jb.pop()
         };
-        if let Some(pcm) = pcm {
-            for (m, s) in mix.iter_mut().zip(pcm) {
-                *m = s as f32 / i16::MAX as f32;
+        match pcm {
+            Pop::Frame(pcm) => {
+                for (m, s) in mix.iter_mut().zip(pcm) {
+                    *m = f32::from(s) / f32::from(i16::MAX);
+                }
+                self.concealer.received(mix);
             }
+            Pop::Lost => self.concealer.conceal(mix),
+            Pop::Silent => self.concealer.silence(mix),
         }
         self.remote_chain.process(mix, params);
         sh.remote_level_db.store(rms_db(mix));

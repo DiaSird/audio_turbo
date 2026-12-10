@@ -1,7 +1,7 @@
 //! The network threads: receiving datagrams and sending voice frames.
 
-use crate::CallState;
 use crate::session::Inner;
+use crate::{CallState, NetEvent};
 use audio_turbo_protocol::Packet;
 use crossbeam_channel::Receiver;
 use std::sync::Arc;
@@ -11,16 +11,26 @@ use std::time::{Duration, Instant};
 pub(crate) fn recv_loop(inner: Arc<Inner>) {
     let mut buf = [0_u8; 2048];
     let mut last_keepalive = Instant::now();
+    let mut last_punch = None;
     while !inner.stop.load(Ordering::Relaxed) {
         // Errors are read timeouts or, on Windows, ICMP port-unreachable
         // reports (WSAECONNRESET); both are harmless and ignored.
-        if let Ok((n, from)) = inner.socket.recv_from(&mut buf)
+        let received = inner.socket.recv_from(&mut buf);
+        if let Ok((n, _)) = received
+            && let Some(addr) = inner.handle_stun(&buf[..n])
+        {
+            let _ = inner.events.send(NetEvent::PublicAddress(addr));
+        } else if let Ok((n, from)) = received
             && inner.allowed.lock().contains(&from.ip())
             && let Some(pkt) = Packet::decode(&buf[..n])
         {
             inner.handle(pkt, from);
         }
         inner.tick(&mut last_keepalive);
+        if inner.punch_now.swap(false, Ordering::Relaxed) {
+            last_punch = None;
+        }
+        inner.punch(&mut last_punch);
         let actions = inner.transfers.lock().tick(Instant::now());
         inner.run_actions(actions);
     }

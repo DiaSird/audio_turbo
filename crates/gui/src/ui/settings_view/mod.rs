@@ -316,5 +316,37 @@ impl App {
                 }
             }
         });
+
+        self.direct_connection(ui);
+    }
+
+    /// Direct connection over the internet without a VPN (hole punching),
+    /// with an optional lookup of our public address.
+    fn direct_connection(&mut self, ui: &mut Ui) {
+        section_title(ui, self.i18n.t("connection.direct_title"));
+        w::row(ui, |ui| {
+            w::sublabel(ui, self.i18n.t("connection.direct_body"));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let enabled = self.engine.is_some();
+                let button = ui.add_enabled(
+                    enabled,
+                    egui::Button::new(self.i18n.t("connection.lookup_public")),
+                );
+                if button.clicked()
+                    && let Some(engine) = &self.engine
+                    && let Err(e) = engine.lookup_public_address()
+                {
+                    let msg = self
+                        .i18n
+                        .tf("connection.lookup_failed", &[("error", &e.to_string())]);
+                    self.toast(msg);
+                }
+                if let Some(addr) = self.public_addr {
+                    ui.label(RichText::new(addr.to_string()).monospace());
+                }
+            });
+            w::sublabel(ui, self.i18n.t("connection.lookup_note"));
+        });
     }
 }

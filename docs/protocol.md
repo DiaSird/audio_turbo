@@ -1,8 +1,10 @@
 # Network protocol
 
-Everything travels over one UDP socket (default port `47015`). There is no
-server, no handshake and no encryption of its own: run it over a VPN such as
-Tailscale or WireGuard when the peers are not on the same trusted LAN.
+Everything travels over one UDP socket (default port `47015`) directly
+between the two PCs: peer to peer, with no server in between, no handshake
+and no encryption of its own. Over the internet, either connect through a
+VPN such as Tailscale or WireGuard (recommended: encrypted, works behind any
+router), or use a [direct connection](#direct-connection-without-a-vpn).
 
 ## Who may talk to us
 
@@ -181,8 +183,50 @@ redial after 2 s rings normally.
 
 Events reported to the UI (`NetEvent`): `Message`, `Invite`, `CallStarted`,
 `CallEnded` with an `EndReason` (`LocalHangup`, `RemoteHangup`, `Declined`,
-`NoAnswer`, `Missed`, `TimedOut`), `Image` (received) and `ImageSent`
-(transfer finished or failed).
+`NoAnswer`, `Missed`, `TimedOut`), `Image` (received), `ImageSent`
+(transfer finished or failed) and `PublicAddress` (STUN lookup result).
+
+## Direct connection without a VPN
+
+Home routers (NAT) drop incoming UDP packets unless the PC behind them sent
+a packet to that address shortly before. audio_turbo opens the path from
+both sides (UDP hole punching):
+
+```mermaid
+sequenceDiagram
+    participant A as Alice's PC
+    participant RA as Alice's router
+    participant RB as Bob's router
+    participant B as Bob's PC
+    Note over A,B: Both added each other's internet address as a friend
+    A->>RA: Keepalive to Bob
+    RA->>RB: (opens a mapping for Bob)
+    RB--xB: dropped: Bob has not sent to Alice yet
+    B->>RB: Keepalive to Alice
+    RB->>RA: (opens a mapping for Alice)
+    RA->>A: delivered: the mapping is open
+    Note over A,B: From now on packets flow directly in both directions
+    loop every 15 s
+        A->>B: Keepalive (keeps the mappings open)
+        B->>A: Keepalive
+    end
+```
+
+* Every friend is sent a `Keepalive` right after the friend list changes and
+  then every 15 s (`PUNCH_INTERVAL`), from the main socket. Routers forget
+  idle mappings after 30 s or more. Receivers ignore a `Keepalive` that is
+  not part of a call, so this needs no protocol change.
+* **Finding your internet address.** *Settings › Connection › Find my
+  internet address* sends one STUN binding request (RFC 5389) from the main
+  socket to `stun.l.google.com:19302` and shows the address and port the
+  server saw. The response is handled before the friend filter. This lookup
+  is the only traffic to a third party, and only on request; messages and
+  calls never pass through it.
+* **Works** with the common "cone" NATs of home routers, which keep the same
+  public port for every destination.
+* **Does not work** behind carrier-grade NAT (some mobile and fiber
+  providers), symmetric NATs, or firewalls that block UDP; use a VPN there.
+  The traffic is not encrypted.
 
 ## Image transfer
 
