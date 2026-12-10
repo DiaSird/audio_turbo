@@ -1,6 +1,6 @@
 //! Voice page: devices, volumes, processing, transmit mode and network buffer.
 
-use super::{KeyTarget, LABEL_W, section_title, setting_row};
+use super::{KeyTarget, LABEL_W, section_title, setting_row, toggle_row};
 use crate::ui::app::App;
 use crate::ui::theme::*;
 use crate::ui::widgets as w;
@@ -73,26 +73,25 @@ impl App {
             });
         });
         self.settings.output_gain = out_gain;
-        let mut auto_volume = self.settings.auto_volume;
-        setting_row(
+        let (t, s) = (&self.i18n, &mut self.settings);
+        toggle_row(
             ui,
-            self.i18n.t("voice.auto_volume"),
-            Some(self.i18n.t("voice.auto_volume_desc")),
-            |ui| {
-                w::toggle(ui, &mut auto_volume);
-            },
+            t.t("voice.auto_volume"),
+            Some(t.t("voice.auto_volume_desc")),
+            &mut s.auto_volume,
         );
-        self.settings.auto_volume = auto_volume;
-        let mut enhance = self.settings.voice_enhance;
-        setting_row(
+        toggle_row(
             ui,
-            self.i18n.t("voice.enhance"),
-            Some(self.i18n.t("voice.enhance_desc")),
-            |ui| {
-                w::toggle(ui, &mut enhance);
-            },
+            t.t("voice.enhance"),
+            Some(t.t("voice.enhance_desc")),
+            &mut s.voice_enhance,
         );
-        self.settings.voice_enhance = enhance;
+        toggle_row(
+            ui,
+            t.t("voice.echo_cancel"),
+            Some(t.t("voice.echo_cancel_desc")),
+            &mut s.echo_cancel,
+        );
 
         // ---- Microphone test ----
         let testing = engine.mic_test();
@@ -194,11 +193,9 @@ impl App {
                 KeyTarget::PushToTalk => self.settings.ptt_key = None,
             }
         }
-        let mut beep = self.settings.beep_on_toggle;
-        setting_row(ui, self.i18n.t("voice.beep"), None, |ui| {
-            w::toggle(ui, &mut beep);
-        });
-        self.settings.beep_on_toggle = beep;
+        let (t, s) = (&self.i18n, &mut self.settings);
+        toggle_row(ui, t.t("voice.beep"), None, &mut s.beep_on_toggle);
+        toggle_row(ui, t.t("voice.call_sounds"), None, &mut s.call_sounds);
 
         // ---- Threshold ----
         section_title(ui, self.i18n.t("voice.threshold"));

@@ -120,6 +120,8 @@ impl Engine {
         sh.output_gain.store(s.output_gain);
         sh.auto_volume.store(s.auto_volume, Ordering::Relaxed);
         sh.enhance.store(s.voice_enhance, Ordering::Relaxed);
+        sh.echo_cancel.store(s.echo_cancel, Ordering::Relaxed);
+        sh.call_sounds.store(s.call_sounds, Ordering::Relaxed);
         sh.threshold_db.store(s.threshold_db().unwrap_or(f32::NAN));
         sh.gate_hold_ms.store(s.gate_hold_ms, Ordering::Relaxed);
         sh.jitter_ms.store(s.jitter_ms, Ordering::Relaxed);

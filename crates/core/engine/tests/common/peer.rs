@@ -1,5 +1,7 @@
 //! A complete engine on a real-time clocked virtual sound card.
 
+use super::active_level_db;
+use audio_turbo_core::dsp::WIRE_RATE;
 use audio_turbo_core::{Engine, Friend, NetEvent, Settings, Threshold, VirtualMic, VirtualSpeaker};
 use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
@@ -17,6 +19,11 @@ struct Card {
     mic_pos: u64,
     /// Everything the speaker played since the peer started.
     speaker: Vec<f32>,
+    /// Acoustic echo: the speaker output reaches the microphone after
+    /// `echo_delay` samples, scaled by `echo_gain` (0 = no echo path).
+    echo_gain: f32,
+    echo_delay: usize,
+    echo_line: VecDeque<f32>,
 }
 
 /// One user: an [`Engine`] on virtual devices.
@@ -52,6 +59,9 @@ impl Peer {
             // tests turn it off and the processing tests turn it on.
             auto_volume: false,
             voice_enhance: false,
+            echo_cancel: false,
+            // A chime in the recording would break the bit-exact checks.
+            call_sounds: false,
             ..Settings::default()
         };
         let (engine, events, mic, speaker) =
@@ -60,6 +70,9 @@ impl Peer {
             mic_queue: VecDeque::new(),
             mic_pos: 0,
             speaker: Vec::new(),
+            echo_gain: 0.0,
+            echo_delay: 0,
+            echo_line: VecDeque::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let late_periods = Arc::new(AtomicU64::new(0));
@@ -84,6 +97,16 @@ impl Peer {
             late_periods,
             mic_overflows,
         }
+    }
+
+    /// Lets the speaker leak into the microphone like a laptop without a
+    /// headset: after `delay_ms`, at `gain_db` relative to what is played.
+    pub fn set_echo(&self, delay_ms: u32, gain_db: f32) {
+        assert_eq!(self.mic_rate, self.speaker_rate, "echo needs equal rates");
+        let mut c = self.card.lock();
+        c.echo_gain = 10_f32.powf(gain_db / 20.0);
+        c.echo_delay = (self.mic_rate * delay_ms / 1000) as usize;
+        c.echo_line.clear();
     }
 
     /// Changes settings and applies them live, as the settings UI does.
@@ -185,6 +208,10 @@ fn spawn_card_clock(
                     let mut c = card.lock();
                     for s in mic_buf.iter_mut() {
                         *s = c.mic_queue.pop_front().unwrap_or(0.0);
+                        if c.echo_gain > 0.0 && c.echo_line.len() > c.echo_delay {
+                            let echo = c.echo_line.pop_front().unwrap_or(0.0);
+                            *s += echo * c.echo_gain;
+                        }
                     }
                     c.mic_pos += mic_period as u64;
                     if mic.write(&mic_buf) < mic_period {
@@ -193,6 +220,9 @@ fn spawn_card_clock(
                     }
                     speaker.read(&mut spk_buf);
                     c.speaker.extend_from_slice(&spk_buf);
+                    if c.echo_gain > 0.0 {
+                        c.echo_line.extend(spk_buf.iter().copied());
+                    }
                 }
                 let next = start + PERIOD * (periods as u32 + 1);
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -299,4 +329,26 @@ pub fn report_card(p: &Peer) {
         "{}: the engine stopped reading the microphone",
         p.name
     );
+}
+
+/// Starts a call between two fresh peers configured by `fa` / `fb`.
+pub fn call(fa: impl FnOnce(&mut Settings), fb: impl FnOnce(&mut Settings)) -> (Peer, Peer) {
+    let mut a = Peer::new("alice", WIRE_RATE, WIRE_RATE);
+    let mut b = Peer::new("bob", WIRE_RATE, WIRE_RATE);
+    a.configure(fa);
+    b.configure(fb);
+    befriend(&mut a, &mut b);
+    connect(&a, &b, b.addr());
+    sleep_ms(200);
+    (a, b)
+}
+
+/// Received level of what `a` said starting at microphone sample `start`,
+/// over `secs` seconds, skipping the first `settle` seconds of the segment.
+/// The path latency is well below 0.3 s.
+pub fn heard_level(b: &Peer, start: u64, secs: f32, settle: f32) -> f32 {
+    let heard = b.heard();
+    let from = start as usize + (WIRE_RATE as f32 * (settle + 0.3)) as usize;
+    let to = (start as usize + (WIRE_RATE as f32 * (secs + 0.3)) as usize).min(heard.len());
+    active_level_db(&heard[from..to], WIRE_RATE)
 }

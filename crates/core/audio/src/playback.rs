@@ -33,7 +33,10 @@ impl AudioThread {
                 }
             }
             self.beep.mix_into(&mut mix);
+            self.chime.mix_into(&mut mix);
             self.speaker_chain.process(&mut mix, params);
+            // Exactly what the speaker plays is what the microphone may echo.
+            self.mic_chain.push_reference(&mix);
             self.push_to_device(&mix);
         }
     }

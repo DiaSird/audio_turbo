@@ -21,6 +21,7 @@ anyhow = "1.0.105"
 cpal = "0.18.2"
 crossbeam-channel = "0.5.17"
 parking_lot = "0.12.5"
+realfft = "3.5.1"
 nnnoiseless = { version = "0.5.2", default-features = false }
 ringbuf = "0.6.0"
 serde = { version = "1.0.229", features = ["derive"] }
@@ -31,6 +32,10 @@ serde_json = "1.0.157"
 [profile.dev.package.nnnoiseless]
 opt-level = 3
 [profile.dev.package.rustfft]
+opt-level = 3
+[profile.dev.package.realfft]
+opt-level = 3
+[profile.dev.package.audio_turbo_dsp]
 opt-level = 3
 
 [workspace.lints.clippy]

@@ -85,6 +85,9 @@ pub struct Settings {
     /// Clean up the microphone: high-pass, noise suppression and a presence
     /// boost that helps cheap headsets and earphones.
     pub voice_enhance: bool,
+    /// Remove the far-end voice that the microphone picks up from the
+    /// speakers (acoustic echo cancellation), which also prevents howling.
+    pub echo_cancel: bool,
     /// Voice transmission type.
     pub mode: TransmitMode,
     /// Virtual-key code (`VK_*`) toggling mute in open-mic mode.
@@ -93,6 +96,8 @@ pub struct Settings {
     pub ptt_key: Option<u32>,
     /// Play a beep when the microphone is toggled.
     pub beep_on_toggle: bool,
+    /// Play a chime when a voice chat starts or ends.
+    pub call_sounds: bool,
     /// Voice transmission threshold.
     pub threshold: Threshold,
     /// Threshold used by [`Threshold::Custom`], in dBFS.
@@ -121,10 +126,12 @@ impl Default for Settings {
             output_gain: 1.0,
             auto_volume: true,
             voice_enhance: true,
+            echo_cancel: true,
             mode: TransmitMode::OpenMic,
             mute_toggle_key: None,
             ptt_key: None,
             beep_on_toggle: true,
+            call_sounds: true,
             threshold: Threshold::Off,
             custom_threshold_db: -40.0,
             gate_hold_ms: 300,

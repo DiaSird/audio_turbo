@@ -41,6 +41,10 @@ pub struct Shared {
     pub auto_volume: AtomicBool,
     /// Microphone clean-up: high-pass, noise suppression, presence EQ.
     pub enhance: AtomicBool,
+    /// Acoustic echo cancellation on the microphone.
+    pub echo_cancel: AtomicBool,
+    /// Play a chime when a voice chat starts or ends.
+    pub call_sounds: AtomicBool,
     /// Microphone level after gain, in dBFS.
     pub mic_level_db: AtomicF32,
     /// Level of the received voice, in dBFS.
@@ -83,6 +87,8 @@ impl Shared {
             output_gain: AtomicF32::new(1.0),
             auto_volume: AtomicBool::new(true),
             enhance: AtomicBool::new(true),
+            echo_cancel: AtomicBool::new(true),
+            call_sounds: AtomicBool::new(true),
             mic_level_db: AtomicF32::new(-100.0),
             remote_level_db: AtomicF32::new(-100.0),
             threshold_db: AtomicF32::new(f32::NAN),

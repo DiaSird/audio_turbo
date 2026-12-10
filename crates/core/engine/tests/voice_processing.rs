@@ -10,33 +10,11 @@
 
 mod common;
 
+use audio_turbo_core::Threshold;
 use audio_turbo_core::dsp::{Agc, Limiter, WIRE_RATE};
-use audio_turbo_core::{Settings, Threshold};
 use common::*;
 
 const RATE: u32 = WIRE_RATE;
-
-/// Starts a call between two fresh peers configured by `fa` / `fb`.
-fn call(fa: impl FnOnce(&mut Settings), fb: impl FnOnce(&mut Settings)) -> (Peer, Peer) {
-    let mut a = Peer::new("alice", RATE, RATE);
-    let mut b = Peer::new("bob", RATE, RATE);
-    a.configure(fa);
-    b.configure(fb);
-    befriend(&mut a, &mut b);
-    connect(&a, &b, b.addr());
-    sleep_ms(200);
-    (a, b)
-}
-
-/// Received level of what `a` said starting at microphone sample `start`,
-/// over `secs` seconds, skipping the first `settle` seconds of the segment.
-/// The path latency is well below 0.3 s.
-fn heard_level(b: &Peer, start: u64, secs: f32, settle: f32) -> f32 {
-    let heard = b.heard();
-    let from = start as usize + (RATE as f32 * (settle + 0.3)) as usize;
-    let to = (start as usize + (RATE as f32 * (secs + 0.3)) as usize).min(heard.len());
-    active_level_db(&heard[from..to], RATE)
-}
 
 #[test]
 fn auto_volume_keeps_a_distant_talker_audible() {

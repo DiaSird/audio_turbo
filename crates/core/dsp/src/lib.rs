@@ -1,10 +1,12 @@
-//! Voice signal processing at the wire rate: resampling, clean-up,
-//! automatic volume, limiting, gating and metering.
+//! Voice signal processing at the wire rate: resampling, echo cancellation,
+//! clean-up, automatic volume, limiting, gating, chimes and metering.
 //!
 //! Everything here is plain computation on sample buffers: no threads, no
 //! devices, no allocation in the per-frame paths.
 
+mod chime;
 mod dynamics;
+mod echo;
 mod enhance;
 mod filter;
 mod gate;
@@ -12,7 +14,9 @@ mod resample;
 #[cfg(test)]
 mod test_util;
 
+pub use chime::{Chime, ChimeKind};
 pub use dynamics::{Agc, Limiter};
+pub use echo::{EchoActivity, EchoCanceller};
 pub use enhance::VoiceEnhancer;
 pub use gate::{Beep, Gate};
 pub use resample::Resampler;

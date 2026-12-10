@@ -61,6 +61,13 @@ fn setting_row(ui: &mut Ui, title: &str, desc: Option<&str>, control: impl FnOnc
     });
 }
 
+/// A setting row whose control is an on/off switch.
+fn toggle_row(ui: &mut Ui, title: &str, desc: Option<&str>, value: &mut bool) {
+    setting_row(ui, title, desc, |ui| {
+        w::toggle(ui, value);
+    });
+}
+
 fn section_title(ui: &mut Ui, text: &str) {
     ui.add_space(14.0);
     ui.label(

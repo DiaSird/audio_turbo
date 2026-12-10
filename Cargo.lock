@@ -501,6 +501,7 @@ name = "audio_turbo_dsp"
 version = "0.1.0"
 dependencies = [
  "nnnoiseless",
+ "realfft",
 ]
 
 [[package]]

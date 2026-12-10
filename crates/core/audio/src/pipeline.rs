@@ -1,9 +1,11 @@
 //! One tick of the voice pipeline: microphone -> network and
-//! network -> speaker, plus the beep when the microphone is toggled.
+//! network -> speaker, plus the beep when the microphone is toggled and the
+//! chimes when a voice chat starts or ends.
 
 use super::chain::Params;
 use super::thread::AudioThread;
 use crate::mode::TransmitMode;
+use audio_turbo_dsp::ChimeKind;
 use std::sync::atomic::Ordering;
 
 /// What the pipeline should do during one tick.
@@ -28,6 +30,7 @@ impl AudioThread {
         };
         let params = Params::load(sh);
         self.beep_on_toggle(&mode);
+        self.chime_on_call_change(&mode);
         self.capture(&mode, &params);
         self.playback(&mode, &params);
     }
@@ -40,6 +43,23 @@ impl AudioThread {
             TransmitMode::OpenMic => !sh.muted.load(Ordering::Relaxed),
             TransmitMode::PushToTalk => key_down,
             TransmitMode::PushToMute => !key_down,
+        }
+    }
+
+    /// Plays the join chime when a voice chat starts and the leave chime
+    /// when it ends, whoever ended it.
+    fn chime_on_call_change(&mut self, mode: &Mode) {
+        if mode.in_call == self.last_in_call {
+            return;
+        }
+        self.last_in_call = mode.in_call;
+        if self.shared.call_sounds.load(Ordering::Relaxed) {
+            let kind = if mode.in_call {
+                ChimeKind::Join
+            } else {
+                ChimeKind::Leave
+            };
+            self.chime.trigger(kind);
         }
     }
 
