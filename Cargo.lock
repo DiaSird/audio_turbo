@@ -460,7 +460,7 @@ dependencies = [
 
 [[package]]
 name = "audio_turbo"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "audio_turbo_core",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "audio_turbo_audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "audio_turbo_dsp",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "audio_turbo_core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "audio_turbo_audio",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "audio_turbo_dsp"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "nnnoiseless",
  "realfft",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "audio_turbo_net"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "audio_turbo_audio",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "audio_turbo_protocol"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "audio_turbo_dsp",
@@ -5698,7 +5698,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
 ]
