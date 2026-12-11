@@ -135,7 +135,8 @@ by their encrypted size only.
 | Declined call rang again | A resent `Invite` crossed the `Decline` | 2 s redial guard after an unanswered incoming invite |
 | Short dropouts | Prefill did not cover the phase difference between the two 10 ms clocks | Prefill = jitter / 10 ms + 1 frame |
 | Hiss boosted in pauses | AGC noise floor started at -70 dBFS | Noise floor starts at the first frame's level |
-| Echo canceller barely worked | Divergence guard compared single frames and reset the filter in every speech pause | Guard compares powers smoothed over ~0.5 s |
+| Echo canceller barely worked | Divergence guard compared single frames and reset the filter in every speech pause | Guard compares smoothed powers (the intended ~0.5 s was in fact ~50 ms until the fix below) |
 | Echo boosted back up | Automatic volume raised the residual echo by up to 30 dB | AGC holds while only the far end talks |
 | Muffled buzz after every sentence | With a threshold, the receiver took the end of the stream for packet loss and repeated the last 10 ms; hold 0 closed the gate mid-fade | Running dry plays silence; sender fades out its closing frame; minimum hold 100 ms |
+| Far end heard its own voice back during double talk (noise) | With real speech at the far end the filter never converged: the divergence guard smoothed over 50 ms, not the intended 0.5 s, and reset the filter at syllable edges; "converged" needed 30 frames in a row, longer than a syllable. Missed talk then pulled the filter away | Guard really smooths over 0.5 s; convergence over smoothed powers; per-bin step control; robust residual tracking. Echo left during double talk with speech at the far end: -2…-4 dB → -15…-23 dB |
 | Voice chopped during double talk (risk with headsets) | Residual suppression triggered whenever the far end was louder | Suppress only after the filter has actually found an echo |

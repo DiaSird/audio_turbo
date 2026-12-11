@@ -104,18 +104,21 @@ mod tests {
         let mut c = Concealer::default();
         let mut f = tone[..FRAME_SAMPLES].to_vec();
         c.received(&mut f);
+
         let mut out = f.clone();
         for _ in 0..8 {
             let mut g = vec![0.0; FRAME_SAMPLES];
             c.conceal(&mut g);
             out.extend_from_slice(&g);
         }
+
         // No jump at any join (a 440 Hz sine moves < 0.06 per sample).
         let max_step = out
             .windows(2)
             .map(|w| (w[1] - w[0]).abs())
             .fold(0.0, f32::max);
         assert!(max_step < 0.1, "discontinuity {max_step}");
+
         // The first concealed frame is loud, the end is silent.
         let rms = |x: &[f32]| (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt();
         assert!(rms(&out[FRAME_SAMPLES..2 * FRAME_SAMPLES]) > 0.4);

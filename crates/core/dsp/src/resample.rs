@@ -145,6 +145,7 @@ mod tests {
             for chunk in input.chunks(441) {
                 r.process(chunk, &mut out);
             }
+
             // The kernel needs look-ahead: up to `half` input samples are
             // still pending at the end.
             let pending = (Resampler::new(inr, outr).half as f64 * outr as f64 / inr as f64) as i64;

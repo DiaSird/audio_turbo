@@ -31,6 +31,7 @@ pub const WIRE_RATE: u32 = 48_000;
 pub const FRAME_MS: u32 = 10;
 /// Samples per network frame.
 pub const FRAME_SAMPLES: usize = (WIRE_RATE * FRAME_MS / 1000) as usize;
+
 /// RMS level in dBFS (silence clamps to -100).
 pub fn rms_db(samples: &[f32]) -> f32 {
     if samples.is_empty() {

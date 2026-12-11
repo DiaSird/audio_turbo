@@ -49,14 +49,17 @@ impl VoiceEnhancer {
     /// probability (0..1) that the frame contains speech.
     pub fn process(&mut self, frame: &mut [f32]) -> f32 {
         debug_assert_eq!(frame.len(), nnnoiseless::DenoiseState::FRAME_SIZE);
+
         // RNNoise expects 16-bit sample magnitudes.
         for (d, &s) in self.scratch_in.iter_mut().zip(frame.iter()) {
             let x = self.highpass.iter_mut().fold(s, |x, bq| bq.process(x));
             *d = x * 32768.0;
         }
+
         let vad = self
             .denoise
             .process_frame(&mut self.scratch_out, &self.scratch_in);
+
         // Mix towards the dry signal while speech is likely, ramped across
         // the frame so the blend never clicks.
         let target = MAX_DRY_MIX * ((vad - 0.3) / 0.5).clamp(0.0, 1.0);
@@ -71,6 +74,7 @@ impl VoiceEnhancer {
         }
         self.dry_mix = target;
         self.dry.copy_from_slice(&self.scratch_in);
+
         vad
     }
 }
@@ -84,6 +88,7 @@ mod tests {
     #[test]
     fn enhancer_removes_rumble_and_steady_noise() {
         let mut e = VoiceEnhancer::default();
+
         // 40 Hz rumble plus steady hiss, no speech: both should drop a lot.
         let rumble = sine(WIRE_RATE, 40.0, WIRE_RATE as usize * 2);
         let mut x = 3_u32;
@@ -98,10 +103,12 @@ mod tests {
                     .mul_add(0.01, r * 0.1)
             })
             .collect();
+
         let mut out = input.clone();
         for f in out.chunks_mut(FRAME_SAMPLES) {
             e.process(f);
         }
+
         let tail = WIRE_RATE as usize;
         let before = rms_db(&input[tail..]);
         let after = rms_db(&out[tail..]);

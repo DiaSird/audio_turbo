@@ -11,7 +11,11 @@
 //!
 //! The expected residual in a bin is the filter's echo estimate times a
 //! leakage factor, learnt while only the far end talks (then everything the
-//! filter left over is residual echo).
+//! filter left over is residual echo). A second estimate scales the echo
+//! power the filter passes regardless of phase; it stays put where the
+//! filter's own estimate drops out because its phase is off (onsets in
+//! bins the far end has not excited for a while), and the larger of the two
+//! is used.
 //!
 //! Analysis and synthesis use a square-root Hann window with 50 % overlap
 //! (perfect reconstruction), which delays the signal by one frame (10 ms).
@@ -57,6 +61,8 @@ pub(crate) struct ResidualSuppressor {
     err_power: Vec<f32>,
     echo_power: Vec<f32>,
     leak: Vec<f32>,
+    psd_power: Vec<f32>,
+    psd_leak: Vec<f32>,
     gain: Vec<f32>,
 }
 
@@ -67,6 +73,7 @@ impl Default for ResidualSuppressor {
         let window = (0..N)
             .map(|i| (std::f32::consts::PI * i as f32 / N as f32).sin())
             .collect();
+
         Self {
             fwd: planner.plan_fft_forward(N),
             inv: planner.plan_fft_inverse(N),
@@ -81,6 +88,8 @@ impl Default for ResidualSuppressor {
             err_power: vec![0.0; BINS],
             echo_power: vec![0.0; BINS],
             leak: vec![INITIAL_LEAK; BINS],
+            psd_power: vec![0.0; BINS],
+            psd_leak: vec![0.0; BINS],
             gain: vec![1.0; BINS],
         }
     }
@@ -89,23 +98,34 @@ impl Default for ResidualSuppressor {
 impl ResidualSuppressor {
     /// Suppresses residual echo in `error` (the filter output) in place,
     /// delayed by [`LATENCY`]. `echo` is the filter's echo estimate for the
-    /// same frame. `learn`: only the far end talks and the filter has
-    /// converged, so `error` is pure residual echo.
-    pub(crate) fn process(&mut self, error: &mut [f32], echo: &[f32], learn: bool) {
+    /// same frame, `psd` its phase-free echo power per bin (see the
+    /// [module documentation](self)). `learn`: only the far end talks and
+    /// the filter has converged, so `error` is pure residual echo.
+    pub(crate) fn process(&mut self, error: &mut [f32], echo: &[f32], psd: &[f32], learn: bool) {
         self.analyze(error, echo);
         for k in 0..BINS {
+            self.psd_power[k] =
+                (psd[k] - self.psd_power[k]).mul_add(POWER_SMOOTH, self.psd_power[k]);
             let pe = self.err_spec[k].norm_sqr();
             let py = self.echo_spec[k].norm_sqr();
+
             self.err_power[k] = (pe - self.err_power[k]).mul_add(POWER_SMOOTH, self.err_power[k]);
             self.echo_power[k] =
                 (py - self.echo_power[k]).mul_add(POWER_SMOOTH, self.echo_power[k]);
+
             let (e, y) = (self.err_power[k], self.echo_power[k]);
+            let q = self.psd_power[k];
             if learn && y > 1e-9 {
                 let ratio = (e / y).clamp(LEAK_RANGE.0, LEAK_RANGE.1);
                 self.leak[k] = (ratio - self.leak[k]).mul_add(LEAK_RATE, self.leak[k]);
             }
-            let residual = self.leak[k] * y;
+            if learn && q > 1e-12 {
+                let ratio = (e / q).clamp(1e-6, 1e3);
+                self.psd_leak[k] = (ratio - self.psd_leak[k]).mul_add(LEAK_RATE, self.psd_leak[k]);
+            }
+            let residual = (self.leak[k] * y).max(self.psd_leak[k] * q);
             let target = OVER.mul_add(-residual / (e + 1e-12), 1.0).max(FLOOR);
+
             let g = &mut self.gain[k];
             *g = if target < *g {
                 target
@@ -128,6 +148,7 @@ impl ResidualSuppressor {
                 *t = x * self.window[i];
             }
             prev.copy_from_slice(cur);
+
             // Errors only occur for wrongly sized buffers, which are fixed here.
             let _ = self
                 .fwd
@@ -164,8 +185,9 @@ mod tests {
         let mut out = talk.clone();
         let mut r = ResidualSuppressor::default();
         let silence = [0.0; B];
+
         for f in out.as_chunks_mut::<B>().0 {
-            r.process(f, &silence, false);
+            r.process(f, &silence, &[0.0; BINS], false);
         }
         for (o, t) in out[LATENCY..].iter().zip(&talk) {
             assert!((o - t).abs() < 1e-4, "{o} vs {t}");

@@ -13,11 +13,13 @@ pub(crate) struct Biquad {
 }
 
 impl Biquad {
+    /// Highpass filter with cutoff frequency `cutoff` and quality factor `q`.
     pub(crate) fn highpass(sample_rate: f32, cutoff: f32, q: f32) -> Self {
         let w0 = 2.0 * std::f32::consts::PI * cutoff / sample_rate;
         let (sin, cos) = w0.sin_cos();
         let alpha = sin / (2.0 * q);
         let a0 = 1.0 + alpha;
+
         Self {
             b0: (1.0 + cos) / 2.0 / a0,
             b1: -(1.0 + cos) / a0,
@@ -36,6 +38,8 @@ impl Biquad {
         let (sin, cos) = w0.sin_cos();
         let alpha = sin / (2.0 * q);
         let a0 = 1.0 + alpha / a;
+
+        // See https://webaudio.github.io/Audio-EQ-Cookbook/audio-eq-cookbook.html for the derivation of these coefficients.
         Self {
             b0: alpha.mul_add(a, 1.0) / a0,
             b1: -2.0 * cos / a0,

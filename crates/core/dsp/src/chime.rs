@@ -121,10 +121,13 @@ mod tests {
         let mut out = vec![0.0; WIRE_RATE as usize];
         c.mix_into(&mut out);
         assert!(!c.is_playing(), "chime did not finish within a second");
+
         let peak = out.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.03 && peak < 0.15, "peak {peak}");
+
         // Starts and ends without a click.
         assert!(out[0].abs() < 1e-3);
+
         let tail = &out[out.len() - 100..];
         assert!(tail.iter().all(|s| s.abs() < 1e-3));
     }
@@ -135,13 +138,16 @@ mod tests {
         let second_note = |kind| {
             let mut c = Chime::default();
             c.trigger(kind);
+
             let mut out = vec![0.0; WIRE_RATE as usize / 2];
             c.mix_into(&mut out);
+
             let start = WIRE_RATE as usize * 200 / 1000;
             let seg = &out[start..start + 4800];
             let crossings = seg.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
             crossings as f32 / 0.1
         };
+
         assert!(second_note(ChimeKind::Join) > 900.0);
         assert!(second_note(ChimeKind::Leave) < 750.0);
     }

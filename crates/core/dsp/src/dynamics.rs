@@ -67,15 +67,19 @@ impl Agc {
         if is_speech {
             // ~100 ms average of the speech level.
             self.speech_db = (level - self.speech_db).mul_add(0.1, self.speech_db);
+
             let want = (Self::TARGET_DB - self.speech_db).clamp(Self::MIN_GAIN_DB, max_gain);
             let k = if want < self.gain_db { 0.2 } else { 0.03 };
             self.gain_db = (want - self.gain_db).mul_add(k, self.gain_db);
+
             // A single loud frame must never come out far above the target.
             let peak_limit = Self::TARGET_DB + 12.0 - level;
             self.gain_db = self.gain_db.min(peak_limit.max(Self::MIN_GAIN_DB));
         } else if self.gain_db > max_gain {
             self.gain_db = (max_gain - self.gain_db).mul_add(0.05, self.gain_db);
         }
+
+        // Ramp the gain across the frame to avoid clicks.
         apply_ramp(frame, db_to_lin(before), db_to_lin(self.gain_db));
     }
 }
@@ -119,6 +123,7 @@ impl Limiter {
             let g = (1.0 - start).mul_add(0.1, start);
             if g > 0.999 { 1.0 } else { g.min(need) }
         };
+
         // Attack within the first millisecond, then hold.
         let attack = (WIRE_RATE as usize / 1000).min(buf.len());
         let len = buf.len() as f32;
@@ -152,6 +157,7 @@ mod tests {
         let mut q = quiet.clone();
         l.process(&mut q);
         assert_eq!(q, quiet);
+
         // 500 % of a -6 dBFS tone.
         let loud = sine(WIRE_RATE, 500.0, WIRE_RATE as usize);
         let mut peak = 0.0_f32;
@@ -190,6 +196,7 @@ mod tests {
     #[test]
     fn agc_does_not_pump_up_background_noise() {
         let mut agc = Agc::default();
+
         // Constant noise at -60 dBFS and nothing else for 3 s.
         let mut x = 7_u32;
         let mut out_db = 0.0;
@@ -205,6 +212,7 @@ mod tests {
             agc.process(&mut f, None);
             out_db = rms_db(&f);
         }
+
         assert!(
             out_db <= Agc::MAX_NOISE_DB + 1.0,
             "noise boosted to {out_db} dBFS"

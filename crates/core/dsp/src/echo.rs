@@ -23,6 +23,11 @@ const STEP: f32 = 0.5;
 /// fast enough that a filter that mistakes an unknown echo for talk still
 /// learns the path within seconds.
 const STEP_TALK: f32 = 0.1;
+/// Smoothing of the per-bin powers behind the step control.
+const STEP_RATE_SMOOTH: f32 = 0.3;
+/// Least share of the step a bin keeps, so a changed echo path is still
+/// learnt while it looks like talk.
+const STEP_RATE_MIN: f32 = 0.01;
 /// How proportionate the step is: -1 is plain NLMS, 1 fully proportionate.
 const PROPORTION: f32 = -1.0;
 /// Far-end frames quieter than this (mean square, about -50 dBFS) are
@@ -35,11 +40,23 @@ const FAR_ACTIVE_POWER: f32 = 1e-5;
 const TALK_MARGIN: f32 = 8.0;
 /// Expected residual (error / echo estimate power) before it is measured.
 const INITIAL_RESIDUAL: f32 = 0.1;
+/// The measured residual is kept within these bounds (-40 dB .. 0 dB).
+const RESIDUAL_RANGE: (f32, f32) = (1e-4, 1.0);
+/// Quantile of the per-frame residual that counts as the expected one.
+const RESIDUAL_QUANTILE: f32 = 0.75;
+/// Share of the microphone power the echo estimate must reach for a frame
+/// to update the residual (-10 dB).
+const RESIDUAL_FRAME_SHARE: f32 = 0.1;
 /// Smoothing of the expected residual per frame while only the far end
 /// talks, and while "talk" is detected. The second keeps a residual that
 /// grew for good (the echo path changed) from being taken for talk forever.
 const RESIDUAL_RATE: f32 = 0.05;
 const RESIDUAL_RATE_TALK: f32 = 0.002;
+/// Smoothing of the share of frames with detected talk (about 1 s).
+const TALK_ACTIVITY_SMOOTH: f32 = 0.01;
+/// Above this share of recent frames with talk, the residual and the
+/// suppressor's leakage are not learnt at full speed.
+const TALK_ACTIVITY_MAX: f32 = 0.1;
 /// Frames the double-talk decision is held after the last detection.
 const DOUBLE_TALK_HOLD: u32 = 10;
 /// After this many frames of uninterrupted "near-end talk" before the
@@ -57,12 +74,16 @@ const BG_BETTER_TALK: f32 = 0.5;
 /// much higher (+6 dB).
 const BG_LOST: f32 = 4.0;
 /// Smoothing of the output and microphone powers for the divergence guard
-/// (about 0.2 s).
-const DIVERGE_SMOOTH: f32 = 0.2;
+/// (about 0.5 s). Over a shorter window the misfit at the start and end of
+/// every syllable of real speech looks like divergence, and the filter is
+/// reset before it ever converges.
+const DIVERGE_SMOOTH: f32 = 0.02;
 /// The filter is reset once its output stays this much louder than the
 /// microphone (+1 dB).
 const DIVERGE_RATIO: f32 = 1.25;
-/// Frames in a row the filter must remove 6 dB before it counts as converged.
+/// Frames in a row the filter must remove 6 dB (over the divergence guard's
+/// smoothed powers, so speech pauses do not break the run) before it
+/// counts as converged.
 const CONVERGED_FRAMES: u32 = 30;
 /// Share of the far-end energy in its three strongest bins above which the
 /// block counts as a tone.
@@ -129,12 +150,18 @@ pub struct EchoCanceller {
     residual: ResidualSuppressor,
     /// Far-end-only gain at the end of the last frame.
     gain: f32,
+    /// Share of recent frames in which near-end talk was detected.
+    talk_activity: f32,
+    /// Smoothed error and echo power per bin for the step control.
+    step_err: Vec<f32>,
+    step_echo: Vec<f32>,
 }
 
 impl Default for EchoCanceller {
     fn default() -> Self {
         let mut planner = RealFftPlanner::<f32>::new();
         let zero = Complex::new(0.0, 0.0);
+
         Self {
             fwd: planner.plan_fft_forward(N),
             inv: planner.plan_fft_inverse(N),
@@ -161,6 +188,9 @@ impl Default for EchoCanceller {
             error_avg: 0.0,
             residual: ResidualSuppressor::default(),
             gain: 1.0,
+            talk_activity: 0.0,
+            step_err: vec![0.0; BINS],
+            step_echo: vec![0.0; BINS],
         }
     }
 }
@@ -176,6 +206,7 @@ impl EchoCanceller {
         debug_assert_eq!(near.len(), B);
         debug_assert_eq!(far.len(), B);
         self.push_far(far);
+
         // Echo of anything played within the filter span may still arrive.
         let far_active = self.far_powers.iter().any(|&p| p > FAR_ACTIVE_POWER);
 
@@ -183,19 +214,33 @@ impl EchoCanceller {
         let (mut echo, mut echo_bg) = ([0.0_f32; B], [0.0_f32; B]);
         self.estimate_echo(true, &mut echo);
         self.estimate_echo(false, &mut echo_bg);
+
         let near_power = mean_square(near);
         let (mut error, mut error_bg) = ([0.0_f32; B], [0.0_f32; B]);
+
         for i in 0..B {
             error[i] = near[i] - echo[i];
             error_bg[i] = near[i] - echo_bg[i];
         }
+
         let error_power = mean_square(&error);
         let echo_power = mean_square(&echo);
-
-        let double_talk = self.detect_double_talk(near, error_power, echo_power);
+        // What leaves the canceller: a frame the filter would make louder
+        // passes unchanged (see below), so its excess is no residual and no
+        // sign of talk, just a misfit estimate where the microphone is quiet.
+        let out_power = error_power.min(near_power);
+        let double_talk = self.detect_double_talk(near, out_power, echo_power);
+        // Talk is rarely caught in every frame (quiet onsets and endings of
+        // syllables slip through). While it was heard recently, frames that
+        // look like echo only may still hold some, so nothing learns from
+        // them at full speed.
+        self.talk_activity = (f32::from(u8::from(double_talk)) - self.talk_activity)
+            .mul_add(TALK_ACTIVITY_SMOOTH, self.talk_activity);
+        let talk_nearby = double_talk || self.talk_activity > TALK_ACTIVITY_MAX;
         if far_active {
             self.pick_filter(error_power, mean_square(&error_bg), double_talk);
         }
+
         // A tone excites a single frequency: cancelling it says nothing about
         // the echo path, so it must not set what counts as converged or as
         // normal residual. Otherwise speech after a howl, which the filter
@@ -206,14 +251,27 @@ impl EchoCanceller {
             .zip(&self.far_powers)
             .any(|(&t, &p)| t && p > FAR_ACTIVE_POWER);
         let learn_levels = far_active && !tonal;
-        if learn_levels && self.converged && echo_power > 1e-9 {
-            let ratio = (error_power / echo_power).clamp(1e-4, 1.0);
-            let rate = if double_talk {
+
+        // Only frames whose microphone the echo estimate explains in good
+        // part say anything about the residual: in pauses and echo tails the
+        // estimate is tiny and the quotient meaningless. Speech makes the
+        // per-frame residual heavy-tailed (onsets the filter has not seen in
+        // a while), so a quantile is tracked rather than a mean, which those
+        // frames would dominate.
+        if learn_levels && self.converged && echo_power > RESIDUAL_FRAME_SHARE * near_power {
+            let ratio = (out_power / echo_power).clamp(RESIDUAL_RANGE.0, RESIDUAL_RANGE.1);
+            let rate = if talk_nearby {
                 RESIDUAL_RATE_TALK
             } else {
                 RESIDUAL_RATE
             };
-            self.residual_ratio = (ratio - self.residual_ratio).mul_add(rate, self.residual_ratio);
+            let step = if ratio > self.residual_ratio {
+                RESIDUAL_QUANTILE
+            } else {
+                RESIDUAL_QUANTILE - 1.0
+            };
+            self.residual_ratio = (self.residual_ratio * (rate * step).exp())
+                .clamp(RESIDUAL_RANGE.0, RESIDUAL_RANGE.1);
         }
         if far_active {
             // A sustained excess of the output over the microphone means the
@@ -222,6 +280,7 @@ impl EchoCanceller {
             // to talk: a wrong filter also looks like talk to the detector.
             self.near_avg = (near_power - self.near_avg).mul_add(DIVERGE_SMOOTH, self.near_avg);
             self.error_avg = (error_power - self.error_avg).mul_add(DIVERGE_SMOOTH, self.error_avg);
+
             if self.error_avg > DIVERGE_RATIO.mul_add(self.near_avg, 1e-9) {
                 self.reset_weights();
                 error.copy_from_slice(near);
@@ -232,7 +291,7 @@ impl EchoCanceller {
                 // filter that does not know the echo path yet (after a howl,
                 // a moved microphone) is never stuck believing it hears talk.
                 self.adapt(&error_bg, if double_talk { STEP_TALK } else { STEP });
-                if learn_levels && error_power < 0.25 * near_power {
+                if learn_levels && self.error_avg < 0.25 * self.near_avg {
                     self.good_frames += 1;
                     self.converged |= self.good_frames >= CONVERGED_FRAMES;
                 } else {
@@ -240,6 +299,7 @@ impl EchoCanceller {
                 }
             }
         }
+
         // Never add energy: a frame the filter made louder passes unchanged.
         if error_power > near_power {
             error.copy_from_slice(near);
@@ -250,10 +310,16 @@ impl EchoCanceller {
         // filter never converges, and the microphone is never touched.
         let echo_dominant = self.converged && error_power < 0.5 * near_power;
         let far_only = far_active && !double_talk;
+
         // What the linear filter left over, removed bin by bin; this is what
         // keeps the far end from hearing itself while both talk.
-        self.residual
-            .process(&mut error, &echo, far_only && echo_dominant);
+        let echo_psd = self.echo_power_spectrum(true);
+        self.residual.process(
+            &mut error,
+            &echo,
+            &echo_psd,
+            far_only && echo_dominant && !talk_nearby,
+        );
 
         // While only the far end talks, the microphone holds nothing the
         // other side should hear: attenuate the whole frame on top.
@@ -262,6 +328,7 @@ impl EchoCanceller {
         } else {
             1.0
         };
+
         // Close within one frame, reopen over about three.
         let gain = if target < self.gain {
             target
@@ -271,7 +338,49 @@ impl EchoCanceller {
         near.copy_from_slice(&error);
         apply_ramp(near, self.gain, gain);
         self.gain = gain;
+
         EchoActivity { far_only }
+    }
+
+    /// Echo power per bin as the sum of what each partition of the filter
+    /// passes, ignoring phase: unlike the filter's own estimate it does not
+    /// vanish where the filter has the right magnitude but a wrong phase
+    /// (bins the far end has not excited in a while, a drifting path), so
+    /// it is the safer measure of how much echo may be in a bin.
+    fn echo_power_spectrum(&self, foreground: bool) -> [f32; BINS] {
+        let mut psd = [0.0_f32; BINS];
+        let weights = if foreground { &self.fg } else { &self.weights };
+        for (p, w) in weights.iter().enumerate() {
+            for ((d, w), x) in psd.iter_mut().zip(w).zip(self.partition(p)) {
+                *d = w.norm_sqr().mul_add(x.norm_sqr(), *d);
+            }
+        }
+        psd
+    }
+
+    /// Per-bin share of the step (Valin, "On adjusting the learning rate in
+    /// frequency domain echo cancellation with double-talk", 2007): the
+    /// optimal NLMS step is the part of the error that is residual echo.
+    /// Where the near end talks, the error grows while the expected
+    /// residual does not, so that bin all but stops learning on its own,
+    /// whether or not the double-talk detector noticed the talk. Before the
+    /// filter has converged the residual is not known: full steps.
+    fn step_rates(&mut self, err: &[Complex<f32>]) -> [f32; BINS] {
+        let mut rate = [1.0_f32; BINS];
+        let q = self.echo_power_spectrum(false);
+        for k in 0..BINS {
+            // `err` is the transform of one zero-padded block, `q` of two.
+            let e = err[k].norm_sqr();
+            self.step_err[k] = (e - self.step_err[k]).mul_add(STEP_RATE_SMOOTH, self.step_err[k]);
+            self.step_echo[k] = 0.5_f32
+                .mul_add(q[k], -self.step_echo[k])
+                .mul_add(STEP_RATE_SMOOTH, self.step_echo[k]);
+            if self.converged {
+                let residual = self.residual_ratio * self.step_echo[k];
+                rate[k] = (residual / (self.step_err[k] + 1e-12)).clamp(STEP_RATE_MIN, 1.0);
+            }
+        }
+        rate
     }
 
     /// Adds the newest far-end block to the partition history.
@@ -280,12 +389,14 @@ impl EchoCanceller {
         self.time[B..].copy_from_slice(far);
         self.far_prev.copy_from_slice(far);
         self.head = (self.head + 1) % PARTITIONS;
+
         // Errors only occur for wrongly sized buffers, which are fixed here.
         let _ = self.fwd.process_with_scratch(
             &mut self.time,
             &mut self.far_spec[self.head],
             &mut self.scratch,
         );
+
         self.far_peaks[self.head] = peak(far);
         self.far_tonal[self.head] = is_tonal(&self.far_spec[self.head]);
         self.far_powers[self.head] = mean_square(far);
@@ -302,6 +413,7 @@ impl EchoCanceller {
         self.fg_avg = (fg_power - self.fg_avg).mul_add(FILTER_SMOOTH, self.fg_avg);
         self.bg_avg = (bg_power - self.bg_avg).mul_add(FILTER_SMOOTH, self.bg_avg);
         let better = if talk { BG_BETTER_TALK } else { BG_BETTER };
+
         if self.bg_avg < better * self.fg_avg {
             for (f, b) in self.fg.iter_mut().zip(&self.weights) {
                 f.copy_from_slice(b);
@@ -320,14 +432,20 @@ impl EchoCanceller {
     fn estimate_echo(&mut self, foreground: bool, echo: &mut [f32]) {
         let mut acc = std::mem::take(&mut self.spec);
         acc.fill(Complex::new(0.0, 0.0));
+
         let weights = if foreground { &self.fg } else { &self.weights };
+
+        // Convolution: W_p * X_(head - p)
         for (p, w) in weights.iter().enumerate() {
             for ((a, &w), &x) in acc.iter_mut().zip(w).zip(self.partition(p)) {
                 *a += w * x;
             }
         }
+
         self.inverse(&mut acc);
         self.spec = acc;
+
+        // The inverse FFT is unnormalized, so divide by `N` to get the actual
         for (e, &t) in echo.iter_mut().zip(&self.time[B..]) {
             *e = t / N as f32;
         }
@@ -372,11 +490,12 @@ impl EchoCanceller {
         }
         // Regularization: keeps near-silent bins from getting huge steps.
         let floor = (norm.iter().sum::<f32>() / BINS as f32).mul_add(1e-3, 1e-9);
+        let rate = self.step_rates(&err);
         for (p, g) in share.iter().enumerate() {
             let slot = (self.head + PARTITIONS - p) % PARTITIONS;
             let (x, w) = (&self.far_spec[slot], &mut self.weights[p]);
             for k in 0..BINS {
-                w[k] += x[k].conj() * err[k] * (step * g / (norm[k] + floor));
+                w[k] += x[k].conj() * err[k] * (step * rate[k] * g / (norm[k] + floor));
             }
         }
         self.spec = err;
