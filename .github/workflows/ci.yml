@@ -13,8 +13,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: Build, lint and test (Windows)
+  clippy:
+    name: Clippy (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,15 +24,53 @@ jobs:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  test:
+    name: Test (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+
       - name: Test
         run: cargo test --workspace --locked
 
+  build-core:
+    name: Build core library (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-core
+
       - name: Core library builds without the GUI
         run: cargo build -p audio_turbo_core --locked
+
+  build-release:
+    name: Build release (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-release
 
       - name: Build release
         run: cargo build --release --locked
@@ -40,7 +78,7 @@ jobs:
       - name: Collect artifact
         shell: pwsh
         run: |
-          New-Item -ItemType Directory dist | Out-Null
+          New-Item -ItemType Directory dist -Force | Out-Null
           Copy-Item target/release/audio_turbo.exe dist/
           Copy-Item README.md dist/
 
