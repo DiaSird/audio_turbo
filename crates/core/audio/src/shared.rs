@@ -59,7 +59,7 @@ pub struct Shared {
     pub mode: AtomicU32,
     /// Play a short beep when the microphone is toggled.
     pub beep_on_toggle: AtomicBool,
-    /// Mute state used in open-mic mode.
+    /// Microphone muted, whatever the transmission mode.
     pub muted: AtomicBool,
     /// Microphone test (local loopback) is running.
     pub mic_test: AtomicBool,

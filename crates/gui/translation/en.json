@@ -165,5 +165,19 @@
   "connection.key_title": "Your key",
   "connection.key_desc": "Friends need this code to add you. It is public; your private key never leaves this PC.",
   "connection.copy_key": "Copy",
-  "connection.key_copied": "Key copied to the clipboard."
+  "connection.key_copied": "Key copied to the clipboard.",
+
+  "mini.enter": "Mini window",
+  "mini.leave": "Back to full size",
+  "mini.hide": "Hide to system tray",
+  "mini.pick": "Choose who to call",
+  "mini.no_friend": "No friend to call yet",
+  "mini.mic_on": "🎤 Mic on",
+  "mini.mic_off": "🎤 Mic off",
+  "mini.start": "Start call",
+  "mini.end": "End call",
+  "tray.open": "Open audio_turbo",
+  "tray.mic": "Microphone on",
+  "tray.call": "Start voice chat with {name}",
+  "tray.quit": "Quit"
 }

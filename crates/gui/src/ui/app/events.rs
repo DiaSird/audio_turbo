@@ -53,7 +53,7 @@ impl App {
         let Some(rx) = self.events.clone() else {
             return;
         };
-        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let chat_visible = self.chat_visible(ctx);
         while let Ok(ev) = rx.try_recv() {
             match ev {
                 NetEvent::PublicAddress(addr) => self.public_addr = Some(addr),
@@ -68,7 +68,7 @@ impl App {
                             self.active_tab = Some(key.clone());
                         }
                     }
-                    let visible = focused && self.active_tab.as_deref() == Some(&key);
+                    let visible = chat_visible && self.active_tab.as_deref() == Some(&key);
                     let chat = self.chats.entry(key).or_default();
                     chat.lines.push(ChatLine {
                         kind: LineKind::Theirs,
@@ -84,6 +84,7 @@ impl App {
                     }
                 }
                 NetEvent::Invite { .. } => {
+                    self.announce_call(ctx);
                     ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                         egui::UserAttentionType::Critical,
                     ));
@@ -93,6 +94,7 @@ impl App {
                         let key = self.settings.friends[i].addr.clone();
                         let msg = self.i18n.t("chat.system.call_started").to_owned();
                         self.system_line(&key, msg);
+                        self.settings.last_call = Some(key);
                     }
                 }
                 NetEvent::CallEnded { peer, reason } => {
@@ -144,7 +146,7 @@ impl App {
 
     /// Applies finished background jobs.
     pub(super) fn pump_jobs(&mut self, ctx: &egui::Context) {
-        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let chat_visible = self.chat_visible(ctx);
         while let Ok(job) = self.jobs_rx.try_recv() {
             match job {
                 Job::Outgoing { key, data, image } => {
@@ -193,7 +195,7 @@ impl App {
                             self.active_tab = Some(key.clone());
                         }
                     }
-                    let visible = focused && self.active_tab.as_deref() == Some(&key);
+                    let visible = chat_visible && self.active_tab.as_deref() == Some(&key);
                     let chat = self.chats.entry(key).or_default();
                     chat.lines.push(ChatLine {
                         kind: LineKind::Theirs,

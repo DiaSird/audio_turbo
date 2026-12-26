@@ -41,6 +41,12 @@ impl App {
                 {
                     self.settings_open = true;
                 }
+                if w::icon_button(ui, "↘")
+                    .on_hover_text(self.i18n.t("mini.enter"))
+                    .clicked()
+                {
+                    self.show_mini(ui.ctx());
+                }
             });
         });
         ui.add_space(12.0);
@@ -192,11 +198,18 @@ impl App {
         action
     }
 
-    pub(super) fn voice_panel(&mut self, ui: &mut Ui, call: &CallState) {
-        let Some(peer) = call.peer() else { return };
-        let name = match call {
+    /// Name of the other side of `call`; `None` when idle.
+    pub(super) fn call_name(&self, call: &CallState) -> Option<String> {
+        let peer = call.peer()?;
+        Some(match call {
             CallState::Incoming(_, n) if self.friend_by_addr(peer).is_none() => n.clone(),
             _ => self.peer_name(peer),
+        })
+    }
+
+    pub(super) fn voice_panel(&mut self, ui: &mut Ui, call: &CallState) {
+        let Some(name) = self.call_name(call) else {
+            return;
         };
         let state = match call {
             CallState::Outgoing(_) => self.i18n.t("call.calling"),
@@ -266,8 +279,8 @@ impl App {
             .on_hover_text(self.i18n.t("voice.packets_hint"));
         }
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if matches!(call, CallState::Active(_)) && self.settings.mode == TransmitMode::OpenMic {
+        ui.horizontal_wrapped(|ui| {
+            if matches!(call, CallState::Active(_)) {
                 let muted = engine.is_muted();
                 let label = if muted {
                     self.i18n.t("voice.unmute")

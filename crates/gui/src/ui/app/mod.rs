@@ -9,12 +9,14 @@ mod chat;
 mod dialogs;
 mod events;
 mod message;
+mod mini;
 mod sidebar;
 
 use super::i18n::I18n;
 use super::media::{Job, LinkPreview};
 use super::settings_view::{KeyTarget, Page};
 use super::theme::*;
+use super::tray::Tray;
 use super::util;
 use audio_turbo_core::net::resolve;
 use audio_turbo_core::{CallState, Engine, Friend, NetEvent, Settings, identity};
@@ -149,6 +151,9 @@ pub struct App {
     previews: HashMap<String, PreviewState>,
     /// Full-size image viewer.
     viewer: Option<(TextureHandle, Arc<Vec<u8>>)>,
+    /// `None` if the icon could not be created.
+    tray: Option<Tray>,
+    window: mini::WindowState,
 }
 
 impl App {
@@ -162,6 +167,8 @@ impl App {
             jobs_rx,
             previews: HashMap::new(),
             viewer: None,
+            tray: Tray::new(&cc.egui_ctx, crate::ICON_RGBA, crate::ICON_SIZE).ok(),
+            window: mini::WindowState::default(),
             i18n: I18n::new(settings.language),
             saved: settings.clone(),
             settings,
@@ -311,6 +318,7 @@ impl App {
                 .tf("error.call_failed", &[("error", &e.to_string())]);
             self.toast(msg);
         }
+        self.settings.last_call = Some(key.to_owned());
         self.open_chat(key);
     }
 
@@ -370,13 +378,15 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
+    /// Everything that must go on while the window is hidden or minimized.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.i18n.set_language(self.settings.language);
         self.refresh_resolved();
-        self.pump_events(&ctx);
-        self.pump_jobs(&ctx);
-        self.handle_image_input(&ctx);
+        self.track_window(ctx, frame);
+        self.handle_close(ctx);
+        self.pump_events(ctx);
+        self.pump_jobs(ctx);
+        self.toasts.retain(|(_, t)| t.elapsed() < TOAST_TIME);
         if let Some(engine) = &mut self.engine {
             engine.apply(&self.settings);
             engine.poll_hotkey();
@@ -386,7 +396,19 @@ impl eframe::App for App {
             }
         }
         self.poll_key_capture();
+        self.pump_tray(ctx);
         self.autosave();
+        // Meters and network events need continuous updates.
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if self.window.mini {
+            self.mini_ui(ui);
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        self.handle_image_input(&ctx);
 
         egui::Panel::left("friends")
             .resizable(false)
@@ -404,8 +426,6 @@ impl eframe::App for App {
             self.settings_window(&ctx);
         }
         self.show_toasts(&ctx);
-        // Meters and network events need continuous updates.
-        ctx.request_repaint_after(Duration::from_millis(50));
     }
 
     fn on_exit(&mut self) {

@@ -165,5 +165,19 @@
   "connection.key_title": "あなたの鍵",
   "connection.key_desc": "フレンドがあなたを追加するときに、このコードが必要です。公開しても安全です。秘密鍵はこのPCから外に出ません。",
   "connection.copy_key": "コピー",
-  "connection.key_copied": "鍵をクリップボードにコピーしました。"
+  "connection.key_copied": "鍵をクリップボードにコピーしました。",
+
+  "mini.enter": "右下に小さく表示",
+  "mini.leave": "元のサイズに戻す",
+  "mini.hide": "システムトレイに隠す",
+  "mini.pick": "通話相手を選択",
+  "mini.no_friend": "通話できるフレンドがいません",
+  "mini.mic_on": "🎤 マイク ON",
+  "mini.mic_off": "🎤 マイク OFF",
+  "mini.start": "通話を開始",
+  "mini.end": "通話を終了",
+  "tray.open": "audio_turbo を開く",
+  "tray.mic": "マイク ON",
+  "tray.call": "{name} とボイスチャットを開始",
+  "tray.quit": "終了"
 }

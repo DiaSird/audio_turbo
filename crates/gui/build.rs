@@ -1,16 +1,19 @@
 //! Build script: renders `assets/icon.svg` into
 //!
-//! * `$OUT_DIR/icon.ico` (16–256 px, PNG-compressed entries), embedded into the
-//!   Windows executable as its resource icon via `winresource`, and
+//! * `$OUT_DIR/app.res` (icon in 16–256 px and version information), which the
+//!   linker embeds into the Windows executable, and
 //! * `$OUT_DIR/icon_256.rgba`, raw straight-alpha RGBA used as the window icon
 //!   (title bar and taskbar) at run time.
 //!
 //! Keeping the SVG as the single source means the icon never has to be
 //! exported by hand.
 
+#[path = "build/resource.rs"]
+mod resource;
+
 use resvg::tiny_skia::{Pixmap, Transform};
 use std::error::Error;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const SVG: &str = "assets/icon.svg";
 const ICO_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
@@ -20,6 +23,7 @@ const WINDOW_ICON: u32 = 256;
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed={SVG}");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build/resource.rs");
     let out = PathBuf::from(std::env::var("OUT_DIR")?);
 
     let svg = std::fs::read(SVG)?;
@@ -50,45 +54,35 @@ fn main() -> Result<(), Box<dyn Error>> {
         .iter()
         .map(|&s| Ok((s, render(s)?.encode_png()?)))
         .collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    let ico = out.join("icon.ico");
-    std::fs::write(&ico, build_ico(&pngs))?;
+    let version = ["MAJOR", "MINOR", "PATCH"].map(|part| {
+        std::env::var(format!("CARGO_PKG_VERSION_{part}"))
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    });
+    let version_text = std::env::var("CARGO_PKG_VERSION")?;
+    let res = out.join("app.res");
+    std::fs::write(
+        &res,
+        resource::build_res(
+            &pngs,
+            [version[0], version[1], version[2], 0],
+            &[
+                ("FileDescription", "audio_turbo"),
+                ("ProductName", "audio_turbo"),
+                ("OriginalFilename", "audio_turbo.exe"),
+                ("FileVersion", &version_text),
+                ("ProductVersion", &version_text),
+            ],
+        ),
+    )?;
 
-    let target_windows = std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows");
-    if target_windows {
-        embed_icon(&ico)?;
+    let target = |key: &str| std::env::var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
+    if target("ENV") == "msvc" {
+        println!("cargo:rustc-link-arg-bins={}", res.display());
+    } else if target("OS") == "windows" {
+        // GNU ld does not read .res files.
+        println!("cargo:warning=the exe icon is only embedded with the MSVC toolchain");
     }
-    Ok(())
-}
-
-/// Assembles an `.ico` file whose entries are PNG images (supported since
-/// Windows Vista).
-fn build_ico(pngs: &[(u32, Vec<u8>)]) -> Vec<u8> {
-    let mut ico = Vec::new();
-    ico.extend_from_slice(&0_u16.to_le_bytes()); // reserved
-    ico.extend_from_slice(&1_u16.to_le_bytes()); // type: icon
-    ico.extend_from_slice(&(pngs.len() as u16).to_le_bytes());
-    let mut offset = 6 + 16 * pngs.len() as u32;
-    for (size, png) in pngs {
-        let dim = if *size >= 256 { 0 } else { *size as u8 }; // 0 means 256
-        ico.extend_from_slice(&[dim, dim, 0, 0]); // width, height, colors, reserved
-        ico.extend_from_slice(&1_u16.to_le_bytes()); // planes
-        ico.extend_from_slice(&32_u16.to_le_bytes()); // bits per pixel
-        ico.extend_from_slice(&(png.len() as u32).to_le_bytes());
-        ico.extend_from_slice(&offset.to_le_bytes());
-        offset += png.len() as u32;
-    }
-    for (_, png) in pngs {
-        ico.extend_from_slice(png);
-    }
-    ico
-}
-
-/// Embeds the icon in the exe. Needs the Windows SDK's `rc.exe`.
-fn embed_icon(ico: &Path) -> Result<(), Box<dyn Error>> {
-    let mut res = winresource::WindowsResource::new();
-    res.set_icon(ico.to_str().ok_or("OUT_DIR is not valid UTF-8")?);
-    res.set("FileDescription", "audio_turbo");
-    res.set("ProductName", "audio_turbo");
-    res.compile()?;
     Ok(())
 }

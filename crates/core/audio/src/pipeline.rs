@@ -39,8 +39,11 @@ impl AudioThread {
     fn key_ok(&self) -> bool {
         let sh = &self.shared;
         let key_down = sh.hotkey.down.load(Ordering::Relaxed);
+        if sh.muted.load(Ordering::Relaxed) {
+            return false;
+        }
         match sh.transmit_mode() {
-            TransmitMode::OpenMic => !sh.muted.load(Ordering::Relaxed),
+            TransmitMode::OpenMic => true,
             TransmitMode::PushToTalk => key_down,
             TransmitMode::PushToMute => !key_down,
         }

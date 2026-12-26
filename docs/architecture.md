@@ -130,6 +130,7 @@ crates/gui/src/
     │   ├── mod.rs          App state, engine start, save, frame loop
     │   ├── events.rs       NetEvent / background job / image input handling
     │   ├── sidebar.rs      own profile, friends list, voice panel
+    │   ├── mini.rs         mini window, hiding to the system tray
     │   ├── chat.rs         tabs, header, messages, composer, image viewer
     │   ├── dialogs.rs      incoming call, add friend, toasts
     │   └── message.rs      text with links, preview cards, chat images
@@ -139,8 +140,14 @@ crates/gui/src/
     ├── media/
     │   ├── mod.rs          image decode/encode jobs
     │   └── link.rs         URL detection, Open Graph previews
+    ├── tray.rs             system tray icon and menu
     ├── i18n.rs, theme.rs, widgets.rs, util.rs
 ```
+
+`App::logic` handles everything that must go on while the window is hidden or
+minimized (network events, hotkeys, tray commands, saving); eframe calls
+`App::ui` only when there is something to paint. The mini window is the main
+window with another size and no border, so there is no state to keep in sync.
 
 Slow work (image decoding, HTTP for link previews) runs on short-lived
 worker threads and reports back through a channel, so the UI thread never

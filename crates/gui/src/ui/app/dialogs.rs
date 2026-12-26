@@ -1,6 +1,6 @@
 //! Floating windows: incoming call, add friend and toasts.
 
-use super::{AddFriend, App, TOAST_TIME};
+use super::{AddFriend, App};
 use crate::ui::theme::*;
 use crate::ui::widgets as w;
 use audio_turbo_core::net::resolve;
@@ -179,8 +179,7 @@ impl App {
         }
     }
 
-    pub(super) fn show_toasts(&mut self, ctx: &egui::Context) {
-        self.toasts.retain(|(_, t)| t.elapsed() < TOAST_TIME);
+    pub(super) fn show_toasts(&self, ctx: &egui::Context) {
         if self.toasts.is_empty() {
             return;
         }

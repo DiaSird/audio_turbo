@@ -4,6 +4,7 @@ use super::{
     DISPLAY_MAX, HTML_LIMIT, HTTP_TIMEOUT, LinkPreview, PREVIEW_IMAGE_LIMIT, PREVIEW_MAX,
     to_color_image,
 };
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 /// Finds `http(s)://` URLs in `text` and returns their byte ranges.
 pub fn find_urls(text: &str) -> Vec<std::ops::Range<usize>> {
@@ -44,6 +45,12 @@ fn http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(HTTP_TIMEOUT))
         .max_redirects(5)
+        .tls_config(
+            TlsConfig::builder()
+                .provider(TlsProvider::NativeTls)
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
         .user_agent(concat!(
             "audio_turbo/",
             env!("CARGO_PKG_VERSION"),

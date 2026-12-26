@@ -10,8 +10,8 @@
 
 mod common;
 
-use audio_turbo_core::Threshold;
 use audio_turbo_core::dsp::{Agc, Limiter, WIRE_RATE};
+use audio_turbo_core::{Threshold, TransmitMode};
 use common::*;
 
 const RATE: u32 = WIRE_RATE;
@@ -163,4 +163,24 @@ fn speech_ends_cleanly_with_a_threshold() {
         audible >= 5 * 20,
         "{audible} audible blocks: words were cut"
     );
+}
+
+/// The mute button works in every transmission mode, not only with an open mic.
+#[test]
+fn mute_silences_push_to_mute_mode() {
+    let (a, b) = call(|s| s.mode = TransmitMode::PushToMute, |_| {});
+    let noise = white_noise(7, WIRE_RATE as usize, 0.5);
+    let peak_heard = || {
+        let from = b.heard().len();
+        a.speak(&noise);
+        a.wait_spoken();
+        sleep_ms(300);
+        b.heard()[from..]
+            .iter()
+            .fold(0.0_f32, |m, x| m.max(x.abs()))
+    };
+    assert!(peak_heard() > 0.1, "no key held: the microphone is open");
+    a.engine.set_muted(true);
+    sleep_ms(300);
+    assert!(peak_heard() < 1e-3, "muted: nothing is transmitted");
 }

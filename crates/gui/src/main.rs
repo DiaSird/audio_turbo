@@ -12,13 +12,18 @@ use eframe::egui;
 const ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon_256.rgba"));
 const ICON_SIZE: u32 = 256;
 
+/// Initial size of the main window.
+const DEFAULT_SIZE: [f32; 2] = [1100.0, 720.0];
+/// Smallest size of the main window.
+const MIN_SIZE: [f32; 2] = [900.0, 560.0];
+
 fn main() -> eframe::Result {
     let path = Settings::default_path();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("audio_turbo")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([900.0, 560.0])
+            .with_inner_size(DEFAULT_SIZE)
+            .with_min_inner_size(MIN_SIZE)
             .with_icon(egui::IconData {
                 rgba: ICON_RGBA.to_vec(),
                 width: ICON_SIZE,

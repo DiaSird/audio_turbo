@@ -18,16 +18,27 @@ same headset without fighting over the devices.
   use the image button. Click an image to view it full size or save it.
 - **Links** are clickable and open in your default browser. Pages get a
   preview card (title, description, image); links to images show the image.
+- **Mini window** in the corner of the screen, always on top, to switch the
+  microphone on or off and start or end a voice chat. Closing the window keeps
+  the app running in the **system tray**.
 - English UI by default, Japanese available. Translations live in
   [`crates/gui/translation/`](crates/gui/translation).
 - Usable as a **library** without the GUI.
 
 ## Building
 
-Requires Rust 1.88 or later (edition 2024) and Windows 10/11.
+Requires Rust 1.95 or later (edition 2024) and Windows 10/11.
 
 ```sh
 cargo run --release
+```
+
+The Rust MSVC toolchain needs the Visual Studio C++ build tools, but not the
+Windows SDK. Without the SDK, run this once per clone (and again after updating
+Visual Studio); `cargo` then works as usual:
+
+```sh
+powershell -ExecutionPolicy Bypass -File scripts/setup-no-sdk.ps1
 ```
 
 Settings are stored in `%APPDATA%\audio_turbo\settings.json`, and this
@@ -57,6 +68,17 @@ network. Allow at least private networks, otherwise friends cannot reach you.
 6. Click **Start Voice Chat**. Your friend gets an invite and can accept or
    decline. The active voice chat is docked at the bottom of the friends list,
    with level meters, a mute button and **Leave Voice Chat**.
+
+### Mini window and system tray
+
+The **↘** button next to the settings gear shrinks the window to the bottom right of
+the screen. The mini window calls the friend you last talked to; **▼** picks
+another one. Drag it anywhere, or click **□** to get the full window back.
+
+Closing the window hides it to the system tray, so friends can still reach you.
+An incoming voice chat then brings up the mini window. Click the tray icon to
+open the full window; right-click it to toggle the microphone, start or end a
+voice chat, or **quit**.
 
 ### No voice although chat works?
 
@@ -207,8 +229,8 @@ The full specification, with diagrams, is in [`docs/`](docs/README.md):
 ## Icon
 
 `crates/gui/assets/icon.svg` is the only source of the application icon. `build.rs`
-renders it with `resvg` into a multi-size `.ico` that `winresource` embeds
-into `audio_turbo.exe`, and into the RGBA window icon shown in the title bar
+renders it with `resvg` into a multi-size icon in a `.res` file, which the
+linker embeds into `audio_turbo.exe` (no `rc.exe` needed), and into the RGBA window icon shown in the title bar
 and taskbar.
 
 ## CI

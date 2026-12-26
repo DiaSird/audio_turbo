@@ -213,12 +213,12 @@ impl Engine {
         self.shared.mic_test.load(Ordering::Relaxed)
     }
 
-    /// Mute state in open-mic mode.
+    /// Whether the microphone is muted.
     pub fn is_muted(&self) -> bool {
         self.shared.muted.load(Ordering::Relaxed)
     }
 
-    /// Sets the mute state used in open-mic mode.
+    /// Mutes the microphone, whatever the transmission mode.
     pub fn set_muted(&self, m: bool) {
         self.shared.muted.store(m, Ordering::Relaxed);
     }

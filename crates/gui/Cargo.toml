@@ -16,10 +16,12 @@ crossbeam-channel.workspace = true
 eframe = "0.38.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 rfd = "0.18.0"
+tray-icon = { version = "0.29.0", default-features = false }
 serde_json.workspace = true
-ureq = "3.6.0"
+# The TLS of Windows (Schannel): the default, aws-lc, needs a C compiler and the
+# headers of the Windows SDK.
+ureq = { version = "3.6.0", default-features = false, features = ["gzip", "native-tls-no-default"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 
 [build-dependencies]
 resvg = "0.50.0"
-winresource = "0.1.34"
